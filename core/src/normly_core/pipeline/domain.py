@@ -16,6 +16,9 @@ class RawReference:
     target_issuer: str
     target_designation: str
     edge_type: EdgeType
+    #: The exact edition the reference means, where the source states one.
+    #: `None` keeps the edition-blind lookup.
+    target_edition: str | None = None
 
 
 @dataclass(frozen=True)

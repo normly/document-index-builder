@@ -17,6 +17,12 @@ from normly_core.pipeline.docling_extraction import (
 )
 from normly_core.pipeline.docling_markdown import export_document_markdown
 from normly_core.pipeline.domain import RawRecord, RawSection, RightsRule
+from normly_core.pipeline.numbered_headings import (
+    MAX_HEADING_WORDS as _MAX_HEADING_WORDS,
+    NUMBERED_HEADING_PATTERN as _NUMBERED_HEADING_PATTERN,
+    is_numbered_heading as _numbered_heading,
+    item_label as _item_label,
+)
 
 # BAuA's three technical-rule series share one designation shape: a series
 # prefix, a running number, and an optional "Teil N" ("part N") suffix for a
@@ -37,14 +43,6 @@ _FILENAME_DESIGNATION_PATTERN = re.compile(
 _MAX_DESIGNATION_PAGE = 5
 _MAX_DESIGNATION_CONTEXT_WORDS = 12
 
-# BAuA's numbered sections use forms such as "1 Zielsetzung" and
-# "2.1 Begriffsbestimmungen". A heading must be a short, standalone item;
-# long numbered prose remains body text even when Docling assigns it a
-# section-header label.
-_NUMBERED_HEADING_PATTERN = re.compile(r"^(\d+(?:\.\d+)*)(?:\.)?\s+(.+)$")
-_MAX_HEADING_WORDS = 14
-_HEADING_LABELS = {"section_header", "list_item"}
-
 # Publication titles are short. A continuously-set publication can merge the
 # title and body into one Docling item, so title extraction is deliberately
 # bounded and fails toward `None`; `full_text` retains the complete content.
@@ -63,37 +61,6 @@ def _page_numbers(item: object) -> set[int]:
         for entry in provenance
         if isinstance((page_number := getattr(entry, "page_no", None)), int)
     }
-
-
-def _item_label(item: object) -> str:
-    label = getattr(item, "label", "")
-    return str(getattr(label, "value", label)).lower()
-
-
-def _numbered_heading(text: str, label: str) -> bool:
-    """Return whether this compact Docling item is a BAuA section heading.
-
-    SectionHeaderItems are the primary signal. Docling sometimes classifies
-    numbered subheadings as ListItems, so accept those only for nested section
-    numbers; a top-level numbered list item is too ambiguous to split on.
-    """
-    if label not in _HEADING_LABELS:
-        return False
-    normalized = " ".join(text.split())
-    match = _NUMBERED_HEADING_PATTERN.fullmatch(normalized)
-    if match is None:
-        return False
-    number, title = match.groups()
-    words = title.split()
-    if not words or len(words) > _MAX_HEADING_WORDS:
-        return False
-    if not words[0][:1].isupper():
-        return False
-    if title.endswith((".", "!", "?", ";", ":")):
-        return False
-    if label == "list_item" and "." not in number:
-        return False
-    return True
 
 
 def _designation_hint_from_filename(pdf_path: Path) -> str | None:

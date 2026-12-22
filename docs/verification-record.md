@@ -123,3 +123,12 @@ the rendered PDF.
 - Full suite: **499 passed, 8 skipped, 29 failed**. The failures trace to the
   missing prepared local embedding model (`a prepared local embedding model
   directory is required`); no model was downloaded for this run.
+
+## DGUV adapter — 2026-12-22
+
+Run in a workspace without the prepared Docling and embedding models. PostgreSQL 16 with pgvector was real and local. Text extraction and embeddings were replaced by throwaway stand-ins outside the repository.
+
+- New `test_dguv_document_kinds.py`: **53 passed**. Its documents are invented and enter as Docling items.
+- Pipeline and graph suites: **380 passed, 5 skipped, 35 failed**. The same 35 tests fail without this change in that workspace; they need the models or real table extraction.
+- Exchange and migration suites: **99 passed**. API and repository suites: **70 passed, 3 skipped**.
+- **Not run:** any test with the real Docling or embedding model, and any real DGUV document. Both are outstanding before the adapter can be called verified.

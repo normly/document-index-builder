@@ -107,7 +107,13 @@ class PostgresSourceRepository(SourceRepository):
         orm = self._session.get(SourceORM, source_id)
         return _source_to_domain(orm) if orm else None
 
-    def find_by_publisher(self, publisher: str) -> Source | None:
+    def find_by_publisher(
+        self,
+        publisher: str,
+        *,
+        legal_basis_category: LegalBasisCategory | None = None,
+        contract_reference: str | None = None,
+    ) -> Source | None:
         """
         Look a registry entry up by its natural key.
 
@@ -116,12 +122,17 @@ class PostgresSourceRepository(SourceRepository):
         different legal bases). This returns the oldest matching row by id so
         repeated pipeline runs resolve to the same registry entry instead of
         picking a different one each time.
+
+        `legal_basis_category` and `contract_reference` narrow the lookup for a
+        publisher whose collections rest on different legal bases.
         """
+        query = select(SourceORM).where(SourceORM.publisher == publisher)
+        if legal_basis_category is not None:
+            query = query.where(SourceORM.legal_basis_category == legal_basis_category)
+        if contract_reference is not None:
+            query = query.where(SourceORM.contract_reference == contract_reference)
         orm = self._session.execute(
-            select(SourceORM)
-            .where(SourceORM.publisher == publisher)
-            .order_by(SourceORM.id)
-            .limit(1)
+            query.order_by(SourceORM.id).limit(1)
         ).scalar_one_or_none()
         return _source_to_domain(orm) if orm else None
 

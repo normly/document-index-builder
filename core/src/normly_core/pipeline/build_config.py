@@ -18,6 +18,8 @@ from normly_core.pipeline.docling_config import DoclingPdfConfig, parse_pdf_conf
 class BuildSource:
     adapter: str
     directory: Path
+    #: DGUV only: the consent covering its protected works.
+    permission_reference: str | None = None
 
 
 @dataclass(frozen=True)
@@ -79,7 +81,9 @@ def load_build_config(path: Path) -> BuildConfig:
         raise ValueError("at least one source is required")
     sources = []
     for value in raw["sources"]:
-        source = _keys(value, {"adapter", "directory"}, "source")
+        source = _keys(
+            value, {"adapter", "directory"}, "source", {"permission_reference"}
+        )
         if source["adapter"] not in SOURCE_REGISTRY:
             raise ValueError("unregistered source adapter")
         if not isinstance(source["directory"], str):
@@ -90,8 +94,15 @@ def load_build_config(path: Path) -> BuildConfig:
         directory = directory.resolve()
         if not directory.is_dir():
             raise ValueError("source directory is unreadable or absent")
-        sources.append(BuildSource(source["adapter"], directory))
-    if len(set(sources)) != len(sources):
+        permission = source.get("permission_reference")
+        if permission is not None and (
+            source["adapter"] != "dguv"
+            or not isinstance(permission, str)
+            or not permission.strip()
+        ):
+            raise ValueError("invalid permission_reference")
+        sources.append(BuildSource(source["adapter"], directory, permission))
+    if len({(s.adapter, s.directory) for s in sources}) != len(sources):
         raise ValueError("duplicate source configuration")
     return BuildConfig(
         raw["build_id"],

@@ -171,7 +171,13 @@ class SourceRepository(Protocol):
 
     def get_source(self, source_id: uuid.UUID) -> Source | None: ...
 
-    def find_by_publisher(self, publisher: str) -> Source | None: ...
+    def find_by_publisher(
+        self,
+        publisher: str,
+        *,
+        legal_basis_category: LegalBasisCategory | None = None,
+        contract_reference: str | None = None,
+    ) -> Source | None: ...
 
 class DeliveryRepository(Protocol):
     def record_delivery(

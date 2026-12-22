@@ -5,8 +5,39 @@ from __future__ import annotations
 
 import uuid
 
-from normly_core.graph.domain import DocumentRepository, EdgeRepository, IdentityResolutionRepository, Layer
-from normly_core.pipeline.domain import RawRecord, RightsRule
+from normly_core.graph.domain import Document, DocumentRepository, EdgeRepository, IdentityResolutionRepository, Layer
+from normly_core.pipeline.domain import RawRecord, RawReference, RightsRule
+
+
+def resolve_reference_target(
+    reference: RawReference, document_repo: DocumentRepository
+) -> Document | None:
+    """
+    Find the document a reference names, respecting the edition it names.
+
+    A reference with an edition never resolves to a different known edition:
+    linking a carrier's 2024 text to the 2011 model text would be a wrong edge,
+    not an approximate one. A document whose own edition is unknown is still
+    accepted, because nothing contradicts the match.
+    """
+    if reference.target_edition is not None:
+        exact = document_repo.find_by_designation(
+            reference.target_issuer,
+            reference.target_designation,
+            edition=reference.target_edition,
+        )
+        if exact is not None:
+            return exact
+    candidate = document_repo.find_by_designation(
+        reference.target_issuer, reference.target_designation
+    )
+    if (
+        candidate is not None
+        and reference.target_edition is not None
+        and candidate.edition
+    ):
+        return None
+    return candidate
 
 
 def extract_references(
@@ -43,9 +74,7 @@ def extract_references(
             # neither is useful, so this reference is skipped rather than
             # acted on a second time through a less precise path.
             continue
-        target = document_repo.find_by_designation(
-            reference.target_issuer, reference.target_designation
-        )
+        target = resolve_reference_target(reference, document_repo)
         if target is None:
             identity_repo.enqueue_case(
                 delivery_id=delivery_id,

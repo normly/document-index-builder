@@ -21,7 +21,10 @@ from normly_core.pipeline.adapters.eur_lex import EurLexAdapter
 
 from normly_core.pipeline.domain import SourceAdapter
 
-from normly_core.pipeline.sources import resolve_source
+from normly_core.pipeline.sources import (
+    resolve_dguv_publications_source,
+    resolve_source,
+)
 
 
 def build_adapter(
@@ -30,6 +33,7 @@ def build_adapter(
     directory: Path,
     session: Session,
     docling_markdown_dir: Path | None = None,
+    permission_reference: str | None = None,
 ) -> SourceAdapter:
     """
     Build the adapter for `source`, bound to its registry entry.
@@ -38,7 +42,10 @@ def build_adapter(
     adapter exists at all: without it there is no `Source` row for a delivery to
     descend from, and no legal-basis category behind the ingestion.
     """
-    registered = resolve_source(PostgresSourceRepository(session), source)
+    if permission_reference is not None and source != "dguv":
+        raise ValueError("a permission reference is supported for dguv only")
+    sources = PostgresSourceRepository(session)
+    registered = resolve_source(sources, source)
 
     if source == "eur-lex":
         return EurLexAdapter(
@@ -48,9 +55,16 @@ def build_adapter(
             docling_markdown_dir=docling_markdown_dir,
         )
     if source == "dguv":
+        publications = (
+            resolve_dguv_publications_source(sources, permission_reference)
+            if permission_reference is not None
+            else None
+        )
         return DguvAdapter(
             directory=directory,
             source_id=registered.id,
+            publications_source_id=publications.id if publications else None,
+            permission_reference=permission_reference,
             docling_markdown_dir=docling_markdown_dir,
         )
     if source == "baua":
@@ -80,6 +94,11 @@ def main(argv: list[str] | None = None) -> int:
     ingest.add_argument("source", choices=["eur-lex", "dguv", "baua"])
     ingest.add_argument("--directory", type=Path, required=True)
     ingest.add_argument("--docling-markdown-dir", type=Path)
+    ingest.add_argument(
+        "--permission-reference",
+        help="dguv only: the written DGUV consent covering Regeln, "
+        "Informationen and Grundsätze",
+    )
     sub.add_parser("backfill-document-embeddings")
     args = parser.parse_args(argv)
     if args.command == "inspect":
@@ -137,6 +156,7 @@ def main(argv: list[str] | None = None) -> int:
                         directory=args.directory,
                         session=session,
                         docling_markdown_dir=args.docling_markdown_dir,
+                        permission_reference=args.permission_reference,
                     ),
                     session,
                 )

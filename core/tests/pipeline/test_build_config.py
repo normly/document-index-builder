@@ -28,12 +28,24 @@ def test_validated_build_configuration_roundtrip(tmp_path):
     assert config.sources[0].directory == tmp_path
 
 
+def test_dguv_source_accepts_a_permission_reference(tmp_path):
+    from normly_core.pipeline.build_config import load_build_config
+
+    data = config_document(tmp_path)
+    data["sources"][0].update(adapter="dguv", permission_reference="synthetic consent")
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(data))
+    assert load_build_config(path).sources[0].permission_reference == "synthetic consent"
+
+
 @pytest.mark.parametrize("mutation", [
     lambda d: d.update(build_id="../escape"),
     lambda d: d.update(output_version="../escape"),
     lambda d: d.update(sources=[]),
     lambda d: d["sources"][0].update(adapter="unknown"),
     lambda d: d["sources"][0].update(directory="/not-present-document-index"),
+    lambda d: d["sources"][0].update(permission_reference="baua needs none"),
+    lambda d: d["sources"][0].update(adapter="dguv", permission_reference=" "),
     lambda d: d["embedding_model"].update(dimension=12),
     lambda d: d["embedding_model"].update(revision="moving-main"),
     lambda d: d["strategy"].update(revision="unknown"),

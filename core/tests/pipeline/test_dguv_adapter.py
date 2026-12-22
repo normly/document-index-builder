@@ -310,7 +310,11 @@ def test_fetch_splits_designation_and_title_for_a_dguv_regel(tmp_path):
         tmp_path / "dguv_regel_100_001.pdf", "DGUV Regel 100-001", "Grundsätze der Prävention"
     )
 
-    records = list(DguvAdapter(directory=tmp_path, source_id=uuid.uuid4()).fetch())
+    adapter = DguvAdapter(
+        directory=tmp_path, source_id=uuid.uuid4(),
+        publications_source_id=uuid.uuid4(), permission_reference="synthetic consent",
+    )
+    records = list(adapter.fetch())
 
     assert len(records) == 1
     assert records[0].raw_designation == "DGUV Regel 100-001"

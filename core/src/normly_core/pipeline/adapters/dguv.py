@@ -5,19 +5,28 @@ from __future__ import annotations
 
 import hashlib
 import re
+import sys
 import uuid
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable
 
 from normly_core.pipeline.docling_extraction import (
     DocumentExtractionError,
     extract_document,
     report_skipped_source,
 )
+from normly_core.pipeline.adapters.dguv_carriers import find_carriers
 from normly_core.pipeline.docling_markdown import export_document_markdown
 from normly_core.graph.domain import EdgeType
 from normly_core.pipeline.domain import RawRecord, RawReference, RawSection, RightsRule
+from normly_core.pipeline.numbered_headings import (
+    MAX_HEADING_WORDS,
+    NUMBERED_HEADING_PATTERN,
+    is_numbered_heading,
+    item_label,
+)
 
 # A paragraph marker: "§ 1", "§ 12", occasionally "§ 2a" in German legal
 # numbering. Kept as one building block so the heading matcher below and the
@@ -101,16 +110,6 @@ _DESIGNATION_PATTERN = re.compile(
     r"^(DGUV (?:Vorschrift \d+|(?:Regel|Information|Grundsatz) \d{3}-\d{3}))\s*(.*)$"
 )
 
-# Real publications set an issue date between designation and title ("DGUV
-# Vorschrift 1 vom 1. November 2013 Grundsätze der Prävention"). It is the only
-# thing allowed to stand where the title's first word would otherwise be --
-# deliberately matched by an explicit shape rather than by "skip leading
-# lower-case words", which would also let a verb through and readmit "DGUV
-# Vorschrift 1 gilt in Verbindung mit ArbSchG § 5 ..." as a title line.
-_ISSUE_DATE_PREFIX = re.compile(
-    r"^vom\s+(?:(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})|(\d{1,2})\.\s*(\w+)\s+(\d{4}))\s*"
-)
-
 _GERMAN_MONTHS = {
     "januar": 1, "februar": 2, "märz": 3, "april": 4, "mai": 5, "juni": 6,
     "juli": 7, "august": 8, "september": 9, "oktober": 10, "november": 11,
@@ -118,29 +117,56 @@ _GERMAN_MONTHS = {
 }
 
 
-def _normalise_issue_date(match: re.Match[str]) -> str | None:
-    """ISO-normalise a matched `_ISSUE_DATE_PREFIX` issue date.
+# Every form a publication prints its edition in. Day precision normalises to
+# YYYY-MM-DD, month precision to YYYY-MM; both sort chronologically as strings,
+# which `find_previous_edition` relies on.
+_MONTH_NAMES = "|".join(name.capitalize() for name in _GERMAN_MONTHS)
+_EDITION_DATE = (
+    rf"(?:(?P<d>\d{{1,2}})\.\s*(?:(?P<dm>\d{{1,2}})\.|(?P<dmn>{_MONTH_NAMES}))\s*(?P<dy>\d{{4}})"
+    rf"|(?P<mn>{_MONTH_NAMES})\s+(?P<my>\d{{4}})"
+    r"|(?P<nm>\d{1,2})/(?P<ny>\d{4})"
+    r"|(?P<iy>\d{4})[.-](?P<im>\d{2}))(?!\d)"
+)
+_LEADING_EDITION = re.compile(rf"^(?:vom\s+)?{_EDITION_DATE}\s*")
+_LABELLED_EDITION = re.compile(
+    rf"\b(?:Fassung|Ausgabe|Ausgabedatum)\s*:?\s*(?:vom\s+)?{_EDITION_DATE}"
+)
+_IMPRINT_EDITION = re.compile(rf"\bAusgabe(?:datum)?\s*:\s*{_EDITION_DATE}")
+_STANDALONE_EDITION = re.compile(rf"^{_EDITION_DATE}$")
 
-    German month names are matched explicitly rather than via `%B`/locale,
-    since this deployment cannot assume a German locale is configured.
-    """
-    day, month, year = match.group(1), match.group(2), match.group(3)
-    if day is None:
-        day, month_name, year = match.group(4), match.group(5), match.group(6)
-        month = _GERMAN_MONTHS.get(month_name.lower())
-        if month is None:
+
+def _edition_value(match: re.Match[str]) -> str | None:
+    part = match.groupdict()
+    if part["d"]:
+        month = part["dm"] or _GERMAN_MONTHS[part["dmn"].lower()]
+        try:
+            return date(int(part["dy"]), int(month), int(part["d"])).isoformat()
+        except ValueError:
             return None
-    try:
-        return date(int(year), int(month), int(day)).isoformat()
-    except ValueError:
+    if part["mn"]:
+        year, month = part["my"], _GERMAN_MONTHS[part["mn"].lower()]
+    elif part["nm"]:
+        year, month = part["ny"], part["nm"]
+    else:
+        year, month = part["iy"], part["im"]
+    if not 1 <= int(month) <= 12:
         return None
+    return f"{int(year):04d}-{int(month):02d}"
+
+
+def _leading_edition(text: str) -> tuple[str | None, str]:
+    """Split a leading edition date off `text`."""
+    match = _LEADING_EDITION.match(text)
+    if match is None:
+        return None, text
+    return _edition_value(match), text[match.end() :].strip()
 
 # The Inkrafttreten/Außerkrafttreten section's heading -- matched by
 # substring, case-insensitively, since the exact surrounding wording
 # ("Inkrafttreten/Außerkrafttreten" vs. a future publication phrasing it
 # slightly differently) is not itself the signal; "inkrafttreten" appearing
-# in a §-heading reliably is.
-_TAKES_EFFECT_HEADING = re.compile("inkrafttreten", re.IGNORECASE)
+# in a §-heading reliably is. Carriers also print it as "In-Kraft-Treten".
+_TAKES_EFFECT_HEADING = re.compile(r"in-?\s?kraft-?\s?treten", re.IGNORECASE)
 
 # Isolates the clause naming whoever is being withdrawn: "tritt ... außer
 # Kraft" is this section's one fixed phrase for it, regardless of how the
@@ -148,7 +174,7 @@ _TAKES_EFFECT_HEADING = re.compile("inkrafttreten", re.IGNORECASE)
 # Kraft", "... tritt gleichzeitig außer Kraft", etc.) -- non-greedy so it
 # stops at the FIRST "außer Kraft" rather than swallowing the rest of the
 # section if the phrase repeats.
-_RETIRING_CLAUSE = re.compile(r"tritt\s+(.+?)\s+außer\s+Kraft", re.IGNORECASE | re.DOTALL)
+_RETIRING_CLAUSE = re.compile(r"(?:tritt|treten)\s+(.+?)\s+außer\s+Kraft", re.IGNORECASE | re.DOTALL)
 
 # A predecessor named by its own modern DGUV designation (rare today, common
 # once this system re-ingests a later edition of an already-known
@@ -181,7 +207,9 @@ def _normalise_quotes(text: str) -> str:
     return text
 
 
-def _extract_predecessor_reference(lines: list[str]) -> RawReference | None:
+def _extract_predecessor_reference(
+    lines: list[str], issuer: str = "DGUV"
+) -> RawReference | None:
     """Find the Inkrafttreten/Außerkrafttreten section within an already
     logical-line-split document (see `_logical_lines`) and, if it names a
     predecessor being withdrawn, return the RawReference for it.
@@ -197,7 +225,8 @@ def _extract_predecessor_reference(lines: list[str]) -> RawReference | None:
     in_target_section = False
     for line in lines:
         if _HEADING_PATTERN.match(line):
-            if in_target_section:
+            # An empty match is a table-of-contents line; keep looking.
+            if section_body:
                 break
             in_target_section = bool(_TAKES_EFFECT_HEADING.search(line))
             continue
@@ -215,26 +244,21 @@ def _extract_predecessor_reference(lines: list[str]) -> RawReference | None:
 
     modern_match = _MODERN_PREDECESSOR.search(clause)
     if modern_match is not None:
+        # A carrier withdraws its own earlier text, never another carrier's.
         return RawReference(
-            target_issuer="DGUV", target_designation=modern_match.group(0),
+            target_issuer=issuer, target_designation=modern_match.group(0),
             edge_type=EdgeType.REPLACES,
+            target_edition=_leading_edition(clause[modern_match.end() :].strip())[0],
         )
 
     quoted_match = _QUOTED_PREDECESSOR_TITLE.search(_normalise_quotes(clause))
     if quoted_match is not None:
         return RawReference(
-            target_issuer="DGUV", target_designation=quoted_match.group(1),
+            target_issuer=issuer, target_designation=quoted_match.group(1),
             edge_type=EdgeType.REPLACES,
         )
 
     return None
-
-
-# The adapter reads every file in the directory that carries its own prefix.
-# A bare "*.pdf" would be wrong: the directory may hold other sources' files —
-# the test fixtures for both adapters already share one — and this adapter can
-# only make sense of DGUV publications.
-_FILE_PATTERN = "dguv_*.pdf"
 
 
 def _is_publication_title_line(lead: str) -> bool:
@@ -267,7 +291,7 @@ def _is_publication_title_line(lead: str) -> bool:
     match = _DESIGNATION_PATTERN.match(lead)
     if match is None:
         return False
-    tail = _ISSUE_DATE_PREFIX.sub("", match.group(2).strip(), count=1)
+    tail = _leading_edition(match.group(2).strip())[1]
     words = tail.split()
     if not words:
         # Designation alone on the line; the title is set elsewhere or absent.
@@ -470,20 +494,477 @@ def _logical_lines(text: str) -> list[str]:
     return lines
 
 
+
+# --- Document kinds ---------------------------------------------------------
+
+_KIND_PATTERN = re.compile(r"^DGUV (Vorschrift|Regel|Information|Grundsatz) ")
+VORSCHRIFT = "Vorschrift"
+
+
+def _kind(designation: str) -> str | None:
+    match = _KIND_PATTERN.match(designation)
+    return match.group(1) if match else None
+
+
+# Files are recognised by their "dguv" prefix, whatever the separator or case,
+# so that both `dguv_vorschrift_2.pdf` and a portal download such as
+# `DGUV_Information_215-520_Titel.pdf` are read. Other sources share the
+# directory, so the prefix itself is required.
+_FILE_PATTERN = re.compile(r"^dguv[_\- .].*\.pdf$", re.IGNORECASE)
+_FILENAME_HINT = re.compile(
+    r"^dguv[_\- .]+(vorschrift|regel|information|grundsatz)"
+    r"(?:[_\- .]+(\d{3})[_\- .](\d{3})(?!\d)|[_\- .]+(\d+)(?!\d))?",
+    re.IGNORECASE,
+)
+
+
+def _filename_hint(path: Path) -> tuple[str | None, str | None]:
+    """Return the (kind, designation) the operator's file name claims."""
+    match = _FILENAME_HINT.match(path.stem)
+    if match is None:
+        return None, None
+    kind = match.group(1).capitalize()
+    if kind == VORSCHRIFT:
+        number = match.group(4) or None
+    else:
+        number = f"{match.group(2)}-{match.group(3)}" if match.group(2) else None
+    return kind, f"DGUV {kind} {number}" if number else None
+
+
+# --- Front matter -----------------------------------------------------------
+
+_MAX_FRONT_PAGE = 5
+_MAX_FRONT_LINES = 80
+_MAX_TITLE_WORDS = 14
+_MAX_CONTEXT_WORDS = 12
+
+_DESIGNATION_ANYWHERE = re.compile(
+    r"(?<!\w)DGUV (?:Vorschrift \d+|(?:Regel|Information|Grundsatz) \d{3}-\d{3})(?![\d-])"
+)
+# A designation behind one of these is another document being cited.
+_CITATION_WORDS = frozenset(
+    """
+    zu zur zum nach gemäß gemäss siehe vgl vgl. der die das den dem des und oder
+    in im mit von aus auf bisher bisherige ehemals früher ersetzt durch
+    """.split()
+)
+_LEGAL_FORM = re.compile(r"^(?:Unfallverhütungsvorschrift|Mustertext|Muster)\b", re.IGNORECASE)
+_NOT_A_TITLE = re.compile(
+    r"@|www\.|https?:|\bTel|Herausge|Inhalt|Unfallverhütungsvorschrift|Mustertext"
+    r"|Impressum|Überreicht|Bestell|Artikelnummer|\be\.\s?V\.|\bDGUV\b"
+    r"|Deutsche Gesetzliche Unfallversicherung",
+    re.IGNORECASE,
+)
+
+
+def _canonical(text: str) -> str:
+    """Unify the spellings of a designation ("DGUV-Regel", en dashes)."""
+    text = " ".join(text.split())
+    text = re.sub(r"(?<=\d)\s?[‐‑‒–]\s?(?=\d)", "-", text)
+    text = re.sub(r"\bDGUV\s?[-‑–]\s?(?=Vorschrift|Regel|Information|Grundsatz)", "DGUV ", text)
+    # Some covers print the bare number in front of the full designation.
+    return re.sub(r"^\d{3}-\d{3}\s+(?=DGUV )", "", text)
+
+
+def _as_title(text: str) -> str | None:
+    """Return `text` if it reads like a publication's title, else `None`."""
+    text = text.strip(" „“\"'")
+    words = text.split()
+    if (
+        not words
+        or len(words) > _MAX_TITLE_WORDS
+        or not words[0][:1].isupper()
+        or text.endswith((".", ";", ":"))
+        or _MARKER_PATTERN.search(text)
+        or _NOT_A_TITLE.search(text)
+        or _LABELLED_EDITION.search(text)
+        or _STANDALONE_EDITION.match(text)
+        or find_carriers(text)
+    ):
+        return None
+    return text
+
+
+@dataclass(frozen=True)
+class _Identity:
+    designation: str
+    title: str | None
+    edition: str | None
+
+
+def _find_designation(
+    front: list[str], hint_kind: str | None, hint_designation: str | None
+) -> tuple[str, int, str]:
+    """
+    Find the publication's own designation, its line and the text behind it.
+
+    Candidates are ranked by how clearly they are the publication naming
+    itself rather than citing another one. Only the best rank present counts,
+    and it must agree on one designation: a competing one returns "" and the
+    record goes to review instead of being filed under a guess. A file name
+    narrows the candidates but never supplies one the text does not contain.
+    """
+    ranked: dict[int, list[tuple[str, int, str]]] = {}
+    for index, line in enumerate(front):
+        for match in _DESIGNATION_ANYWHERE.finditer(line):
+            designation = match.group(0)
+            if hint_kind and _kind(designation) != hint_kind:
+                continue
+            if hint_designation and designation != hint_designation:
+                continue
+            before = line[: match.start()].strip()
+            behind = line[match.end() :].strip()
+            if not before and _is_publication_title_line(line):
+                rank = 0
+            elif behind.startswith(")") and _LEGAL_FORM.match(
+                before.rstrip("(").strip().rsplit(" ", 1)[-1]
+            ):
+                # The title stands in front of the bracket; what follows it on
+                # a merged cover line is the carrier or the edition.
+                rank, behind = 0, ""
+            elif not before:
+                rank = 1
+            else:
+                words = before.rstrip("(").split()
+                if (
+                    len(words) > _MAX_CONTEXT_WORDS
+                    or not words
+                    or words[-1].lower() in _CITATION_WORDS
+                    or behind.strip(") ")
+                ):
+                    continue
+                rank, behind = 2, ""
+            ranked.setdefault(rank, []).append((designation, index, behind))
+    if not ranked:
+        return "", -1, ""
+    best = ranked[min(ranked)]
+    if len({designation for designation, _, _ in best}) != 1:
+        return "", -1, ""
+    # Prefer the occurrence that carries the title.
+    return max(best, key=lambda candidate: bool(candidate[2]))
+
+
+def _identify(
+    front: list[str],
+    all_lines: list[str],
+    hint_kind: str | None,
+    hint_designation: str | None,
+) -> _Identity:
+    designation, index, tail = _find_designation(front, hint_kind, hint_designation)
+    if not designation:
+        return _Identity("", None, None)
+
+    edition, tail = _leading_edition(tail)
+    # Docling can merge the edition line into the title line.
+    label = _LABELLED_EDITION.search(tail)
+    title: str | None = (tail[: label.start()] if label else tail).strip() or None
+    if title is None:
+        # The title stands beside the designation. A designation in brackets
+        # or behind other text follows its title; a bare one precedes it.
+        line = front[index]
+        before = line[: line.index(designation)].strip(" (")
+        before = re.sub(r"\s*Unfallverhütungsvorschrift$", "", before)
+        following = [_as_title(text) for text in front[index + 1 : index + 3]]
+        preceding = [_as_title(text) for text in reversed(front[max(0, index - 3) : index])]
+        neighbours = (
+            [_as_title(before), *preceding, *following]
+            if line != designation
+            else [*following, *preceding]
+        )
+        title = next((text for text in neighbours if text), None)
+
+    if edition is None:
+        edition = _find_edition(front, all_lines, _kind(designation))
+    return _Identity(designation, title, edition)
+
+
+def _find_edition(
+    front: list[str], all_lines: list[str], kind: str | None
+) -> str | None:
+    """
+    Read the edition from its label, or from a date standing on its own line.
+
+    Dates of a resolution, an approval or an entry into force are not editions
+    and carry other words in front, so an unlabelled date inside a sentence is
+    never used. Publications often print "Ausgabe:" in an imprint at the end.
+    """
+    own = [line for line in front if not re.search("ersetzt|bisher|außer Kraft", line)]
+    labelled = [
+        value
+        for line in own
+        for match in _LABELLED_EDITION.finditer(line)
+        if (value := _edition_value(match))
+    ]
+    if not labelled and kind != VORSCHRIFT:
+        labelled = [
+            value
+            for line in all_lines
+            for match in _IMPRINT_EDITION.finditer(line)
+            if (value := _edition_value(match))
+        ]
+    if labelled:
+        # "Ausgabe Oktober 2011, aktualisierte Fassung Mai 2020" is the latter.
+        return max(labelled)
+    standalone = {
+        value
+        for line in own
+        if (match := _STANDALONE_EDITION.match(line)) and (value := _edition_value(match))
+    }
+    return standalone.pop() if len(standalone) == 1 else None
+
+
+_CARRIER_RESOLUTION = re.compile(
+    r"Vertreterversammlung[^.]{0,200}?beschlossen|beschlossen[^.]{0,120}?Vertreterversammlung"
+)
+
+
+def _find_issuer(front: list[str], all_lines: list[str], path: Path) -> str | None:
+    """
+    Tell DGUV's model text from a carrier's own version of a Vorschrift.
+
+    `None` means the document shows signs of a carrier version without naming
+    exactly one carrier. Filing it as the model text would present one
+    carrier's law as everybody's, so it goes to review.
+    """
+    named = find_carriers(" ".join(front))
+    if len(named) == 1:
+        return next(iter(named))
+
+    text = " ".join(all_lines)
+    resolutions = list(_CARRIER_RESOLUTION.finditer(text))
+    near = {
+        carrier
+        for match in resolutions
+        for carrier in find_carriers(text[max(0, match.start() - 300) : match.end() + 300])
+    }
+    if len(near) == 1:
+        return next(iter(near))
+    claimed = find_carriers(re.sub(r"[_]", " ", path.stem).upper())
+    if named or resolutions or claimed:
+        return None
+    return "DGUV"
+
+
+# --- Structure --------------------------------------------------------------
+
+# Dot leaders mark a table of contents. Its lines look exactly like headings.
+_CONTENTS_LINE = re.compile(r"\.{4,}|(?:\.\s){4,}|…{2,}")
+_APPENDIX_START = re.compile(
+    r"^((?:Anlage|Anhang)(?:\s+(?:\d+[a-z]?|[A-Z]|[IVX]+))?)(?=\s|:|$)"
+    r"(\s*\(zu\s[^)]*\))?\s*[:–-]?\s*"
+)
+_CHAPTER_HEADING = re.compile(
+    r"^(?:(?:Erstes|Zweites|Drittes|Viertes|Fünftes|Sechstes|Siebtes|Achtes|Neuntes|Zehntes)"
+    r"\s+Kapitel|(?:Kapitel|Abschnitt)\s+(?:\d+|[IVX]+))\s*[:–-]?(?:\s+[A-ZÄÖÜ].*)?$"
+)
+_UNNUMBERED_HEADINGS = frozenset({"Vorwort", "Vorbemerkung", "Einleitung", "Präambel"})
+
+
+def _split_appendix(text: str) -> list[str] | None:
+    """Split "Anlage 1 (zu § 2) Title body" into heading and body lines."""
+    match = _APPENDIX_START.match(text)
+    if match is None:
+        return None
+    heading = (match.group(1) + (match.group(2) or "")).strip()
+    rest = text[match.end() :].strip()
+    if not rest:
+        return [heading]
+    first = rest.split(" ", 1)[0]
+    if not first[:1].isupper() or first.rstrip(",.;:").lower() in (
+        _REFERENCE_FOLLOWERS | {"abschnitt", "teil"}
+    ):
+        return None
+    if len(rest.split()) <= MAX_HEADING_WORDS and not rest.endswith((*_SENTENCE_END, ";", ",")):
+        return [f"{heading} {rest}"]
+    # Without the "(zu § N)" bracket a long line may be a sentence about the
+    # appendix ("Anlage 1 Buchstabe a gilt ..."), so it is not split.
+    return [heading, rest] if match.group(2) else None
+
+
+def _vorschrift_lines(text: str) -> list[str]:
+    text = " ".join(text.split())
+    if _CONTENTS_LINE.search(text):
+        return [text]
+    return _split_appendix(text) or _logical_lines(text)
+
+
+def _publication_lines(text: str, label: str) -> list[str]:
+    """
+    Keep an item as one line, with a blank line in front of a heading.
+
+    `RawRecord` carries text but no Docling labels, so the blank line is how
+    `extract_structure()` learns which numbered lines were real headings.
+    """
+    text = " ".join(text.split())
+    if not text:
+        return []
+    if _CONTENTS_LINE.search(text):
+        return [text]
+    appendix = _split_appendix(text)
+    if appendix:
+        return ["", *appendix]
+    if text in _UNNUMBERED_HEADINGS or is_numbered_heading(text, label):
+        return ["", text]
+    return [text]
+
+
+def _is_vorschrift_heading(line: str, _after_blank: bool) -> bool:
+    if _HEADING_PATTERN.match(line):
+        return True
+    appendix = _split_appendix(line)
+    return appendix is not None and len(appendix) == 1
+
+
+def _is_publication_heading(line: str, after_blank: bool) -> bool:
+    if not after_blank:
+        return False
+    if line in _UNNUMBERED_HEADINGS or _split_appendix(line) == [line]:
+        return True
+    match = NUMBERED_HEADING_PATTERN.fullmatch(line)
+    return (
+        match is not None
+        and len(match.group(2).split()) <= MAX_HEADING_WORDS
+        and match.group(2)[:1].isupper()
+        and not match.group(2).endswith((".", "!", "?", ";", ":"))
+    )
+
+
+def _heading_key(heading: str) -> str:
+    marker = _MARKER_PATTERN.match(heading) or _APPENDIX_START.match(heading)
+    return " ".join((marker.group(0) if marker else heading).split())
+
+
+def _split_sections(
+    lines: list[str], is_heading: Callable[[str, bool], bool]
+) -> tuple[list[str], list[tuple[str, list[str]]]]:
+    """Return the lines before the first heading and the (heading, body) pairs."""
+    preamble: list[str] = []
+    sections: list[tuple[str, list[str]]] = []
+    chapter: str | None = None
+    after_blank = True
+    for raw in lines:
+        line = raw.strip()
+        if not line:
+            after_blank = True
+            continue
+        if _CONTENTS_LINE.search(line):
+            continue
+        if is_heading(line, after_blank):
+            # A chapter title belongs to the section it introduces, not to the
+            # end of the one before it.
+            sections.append((line, [chapter] if chapter else []))
+            chapter = None
+        elif _CHAPTER_HEADING.match(line) and len(line.split()) <= MAX_HEADING_WORDS:
+            chapter = line
+        elif sections:
+            sections[-1][1].append(line)
+        else:
+            preamble.append(line)
+        after_blank = False
+
+    # A table of contents without dot leaders yields empty sections whose
+    # headings come again further down. Only the later ones are real.
+    kept = []
+    for position, (heading, body) in enumerate(sections):
+        later = {_heading_key(h) for h, _ in sections[position + 1 :]}
+        if not body and _heading_key(heading) in later:
+            continue
+        kept.append((heading, body))
+    return preamble, kept
+
+
+def _informative_preamble(lines: list[str], record: RawRecord) -> str:
+    """Drop cover lines that only repeat metadata; return the rest."""
+    kept = []
+    for line in lines:
+        text = _canonical(line)
+        if record.raw_designation and record.raw_designation in text and len(text.split()) <= 20:
+            continue
+        if record.raw_title and text == _canonical(record.raw_title):
+            continue
+        kept.append(line)
+    text = " ".join(kept)
+    # A bare publisher line or date is not worth a segment of its own.
+    return text if len(text.split()) >= 8 else ""
+
+
+# --- Batch ------------------------------------------------------------------
+
+
+def _in_dependency_order(records: list[RawRecord]) -> list[RawRecord]:
+    """
+    Put every record behind the ones it refers to.
+
+    References are resolved against the database when a record is written and
+    are not retried, so a model text must precede the carrier versions adopted
+    from it, and an older edition its successor.
+    """
+    ordered: list[RawRecord] = []
+    visited: set[int] = set()
+
+    def depends_on(record: RawRecord, other: RawRecord) -> bool:
+        if (other.raw_issuer, other.raw_designation) == (
+            record.raw_issuer,
+            record.raw_designation,
+        ):
+            return (other.edition or "") < (record.edition or "")
+        return any(
+            (reference.target_issuer, reference.target_designation)
+            == (other.raw_issuer, other.raw_designation)
+            for reference in record.raw_references
+        )
+
+    def visit(position: int) -> None:
+        if position in visited:
+            return
+        visited.add(position)
+        for other, candidate in enumerate(records):
+            if other != position and depends_on(records[position], candidate):
+                visit(other)
+        ordered.append(records[position])
+
+    for position in range(len(records)):
+        visit(position)
+    return ordered
+
+
 class DguvAdapter:
+    """
+    Reads DGUV-Vorschriften and, under a permission, DGUV's other publications.
+
+    Vorschriften are official works. Regeln, Informationen and Grundsätze are
+    protected, so they are processed only when `permission_reference` names
+    the consent they rest on. Their deliveries then belong to
+    `publications_source_id`, the matching category C register entry. Without
+    a permission they go to review, unread where the file name shows the kind.
+    """
+
     def __init__(
         self,
         *,
         directory: Path,
         source_id: uuid.UUID,
         docling_markdown_dir: Path | None = None,
+        publications_source_id: uuid.UUID | None = None,
+        permission_reference: str | None = None,
     ):
+        if (publications_source_id is None) != (permission_reference is None):
+            raise ValueError(
+                "publications_source_id and permission_reference belong together"
+            )
+        if permission_reference is not None and not permission_reference.strip():
+            raise ValueError("permission_reference must not be empty")
         self.directory = directory
         self.source_id = source_id
         self.docling_markdown_dir = docling_markdown_dir
+        self.publications_source_id = publications_source_id
+        self.permission_reference = permission_reference
 
     def fetch(self) -> Iterable[RawRecord]:
-        for pdf_path in sorted(self.directory.glob(_FILE_PATTERN)):
+        read: list[tuple[Path, RawRecord]] = []
+        for pdf_path in sorted(self.directory.iterdir()):
+            if not pdf_path.is_file() or not _FILE_PATTERN.match(pdf_path.name):
+                continue
             # One unreadable file must cost only that file. Without this, the
             # error would surface in the runner's `for record in fetch()` line,
             # outside its per-record guard, aborting the run and losing every
@@ -495,49 +976,83 @@ class DguvAdapter:
             # run into a silent, exit-0 "success" over zero records. It is a
             # separate class precisely so this clause lets it through.
             try:
-                yield from self._fetch_file(pdf_path)
+                read.append((pdf_path, self._read_file(pdf_path)))
             except DocumentExtractionError as error:
                 report_skipped_source(pdf_path, error)
+        yield from _in_dependency_order(self._without_copies(read))
 
-    def _fetch_file(self, pdf_path: Path) -> Iterable[RawRecord]:
+    def _read_file(self, pdf_path: Path) -> RawRecord:
         content = pdf_path.read_bytes()
         content_hash = f"sha256:{hashlib.sha256(content).hexdigest()}"
+        hint_kind, hint_designation = _filename_hint(pdf_path)
+
+        if hint_kind not in (None, VORSCHRIFT) and self.permission_reference is None:
+            # Refuse before Docling opens the file: extraction is already the
+            # processing that needs consent.
+            return RawRecord(
+                source_id=self.source_id,
+                content_hash=content_hash,
+                raw_designation=hint_designation or f"DGUV {hint_kind}",
+                raw_issuer="DGUV",
+                raw_title=None,
+                full_text=None,
+                language="de",
+                fetched_at=datetime.now(timezone.utc),
+            )
 
         document = extract_document(pdf_path)
-        lines: list[str] = []
-        for item, _level in document.iterate_items():
-            text = getattr(item, "text", None)
-            if text:
-                lines.extend(_logical_lines(text))
+        items = [
+            (text, item)
+            for item, _level in document.iterate_items()
+            if (text := getattr(item, "text", None))
+        ]
 
-        predecessor_reference = _extract_predecessor_reference(lines)
-
-        first = lines[0] if lines else ""
-        match = _DESIGNATION_PATTERN.match(first)
-        edition: str | None = None
-        if match:
-            designation = match.group(1)
-            tail = match.group(2).strip()
-            date_match = _ISSUE_DATE_PREFIX.match(tail)
-            if date_match:
-                edition = _normalise_issue_date(date_match)
-                tail = _ISSUE_DATE_PREFIX.sub("", tail, count=1)
-            title = tail.strip() or None
+        # Identity first: it decides which structure rules apply to the text.
+        identity = self._identity(items, hint_kind, hint_designation)
+        kind = _kind(identity.designation)
+        issuer: str | None = "DGUV"
+        references: list[RawReference] = []
+        if kind == VORSCHRIFT:
+            lines = [line for text, _ in items for line in _vorschrift_lines(text)]
+            front = self._front_matter(items)
+            issuer = _find_issuer(front, lines, pdf_path)
+            body = [line for line in lines if not _CONTENTS_LINE.search(line)]
+            predecessor = _extract_predecessor_reference(body, issuer or "DGUV")
+            if issuer is not None and issuer != "DGUV":
+                references.append(
+                    RawReference(
+                        target_issuer="DGUV",
+                        target_designation=identity.designation,
+                        edge_type=EdgeType.ADOPTED_FROM,
+                        target_edition=identity.edition,
+                    )
+                )
+            if predecessor is not None:
+                references.append(predecessor)
         else:
-            designation = first
-            title = None
-        full_text = "\n".join(lines)
+            lines = [
+                line
+                for text, item in items
+                for line in _publication_lines(text, item_label(item))
+            ]
 
+        protected = kind not in (None, VORSCHRIFT)
+        permitted = not protected or self.permission_reference is not None
         record = RawRecord(
-            source_id=self.source_id,
+            source_id=(
+                self.publications_source_id
+                if protected and self.publications_source_id is not None
+                else self.source_id
+            ),
             content_hash=content_hash,
-            raw_designation=designation,
-            raw_issuer="DGUV",
-            raw_title=title,
-            edition=edition,
-            full_text=full_text,
+            # Without an issuer the document has no safe identity.
+            raw_designation=identity.designation if issuer is not None else "",
+            raw_issuer=issuer,
+            raw_title=identity.title,
+            edition=identity.edition,
+            full_text="\n".join(lines) if permitted else None,
             language="de",
-            raw_references=[predecessor_reference] if predecessor_reference else [],
+            raw_references=references if issuer is not None else [],
             fetched_at=datetime.now(timezone.utc),
         )
         if self.docling_markdown_dir is not None:
@@ -548,47 +1063,116 @@ class DguvAdapter:
                 output_dir=self.docling_markdown_dir,
                 rights_rule=self.classify_rights(record),
             )
-        yield record
+        return record
+
+    @staticmethod
+    def _front_matter(items: list[tuple[str, object]]) -> list[str]:
+        """The leading lines, up to the first paragraph or the page limit."""
+        front: list[str] = []
+        for text, item in items:
+            pages = [
+                page
+                for entry in (getattr(item, "prov", None) or [])
+                if isinstance((page := getattr(entry, "page_no", None)), int)
+            ]
+            if pages and min(pages) > _MAX_FRONT_PAGE:
+                break
+            for line in _logical_lines(_canonical(text)):
+                if _HEADING_PATTERN.match(line) and not _CONTENTS_LINE.search(line):
+                    return front
+                front.append(line)
+                if len(front) >= _MAX_FRONT_LINES:
+                    return front
+        return front
+
+    def _identity(
+        self,
+        items: list[tuple[str, object]],
+        hint_kind: str | None,
+        hint_designation: str | None,
+    ) -> _Identity:
+        return _identify(
+            self._front_matter(items),
+            [_canonical(text) for text, _ in items],
+            hint_kind,
+            hint_designation,
+        )
+
+    def _without_copies(self, read: list[tuple[Path, RawRecord]]) -> list[RawRecord]:
+        """
+        Drop repeated copies of one publication.
+
+        Carriers hand out DGUV publications with their own cover and article
+        number. Such a file differs in its hash but not in its sections, and
+        indexing it again would double every search hit. If the sections do
+        differ, two texts claim one identity, and that is for a person to
+        decide: the later record loses its designation and goes to review.
+        """
+        first: dict[tuple[str | None, str, str], tuple[Path, RawRecord]] = {}
+        records: list[RawRecord] = []
+        for path, record in read:
+            if not record.raw_designation or not record.edition or record.full_text is None:
+                records.append(record)
+                continue
+            key = (record.raw_issuer, record.raw_designation, record.edition)
+            known = first.setdefault(key, (path, record))
+            if known[1] is record:
+                records.append(record)
+                continue
+            label = f"{record.raw_designation} ({record.raw_issuer}, {record.edition})"
+            if self._section_texts(known[1]) == self._section_texts(record):
+                print(f"skipping {path}: same text as {known[0]}, {label}", file=sys.stderr)
+                continue
+            print(f"review {path}: differs from {known[0]}, both {label}", file=sys.stderr)
+            records.append(replace(record, raw_designation="", raw_references=[]))
+        return records
+
+    def _section_texts(self, record: RawRecord) -> list[tuple[str | None, str]]:
+        sections = [(s.heading, s.text) for s in self.extract_structure(record)]
+        # The cover may differ between copies, the sections may not.
+        headed = [section for section in sections if section[0] is not None]
+        return headed or sections
 
     def extract_structure(self, record: RawRecord) -> list[RawSection]:
-        assert record.full_text is not None
-        lines = record.full_text.splitlines()
+        if not record.full_text or not record.full_text.strip():
+            return []
+        # An unidentified record never reaches this point through the runner;
+        # treating it as a Vorschrift keeps the strictest heading rules.
+        protected = _kind(record.raw_designation) not in (None, VORSCHRIFT)
+        preamble, sections = _split_sections(
+            record.full_text.splitlines(),
+            _is_publication_heading if protected else _is_vorschrift_heading,
+        )
+        if not sections:
+            # No recognisable heading: one section, never zero. An empty
+            # result would drop the text without anybody noticing.
+            text = " ".join(record.full_text.split())
+            return [RawSection(sequence_number=1, heading=None, text=text)]
 
-        sections: list[RawSection] = []
-        current_heading: str | None = None
-        current_body: list[str] = []
-        sequence_number = 0
+        found: list[tuple[str | None, str]] = [
+            (heading, " ".join(body)) for heading, body in sections
+        ]
+        introduction = _informative_preamble(preamble, record)
+        if introduction:
+            found.insert(0, (None, introduction))
+        return [
+            RawSection(sequence_number=number, heading=heading, text=text)
+            for number, (heading, text) in enumerate(found, start=1)
+        ]
 
-        def _flush() -> None:
-            nonlocal sequence_number
-            if current_heading is None:
-                return
-            sequence_number += 1
-            sections.append(
-                RawSection(
-                    sequence_number=sequence_number,
-                    heading=current_heading,
-                    text=" ".join(line.strip() for line in current_body if line.strip()),
-                )
+    def classify_rights(self, record: RawRecord) -> RightsRule | None:
+        kind = _kind(record.raw_designation)
+        if kind == VORSCHRIFT:
+            return RightsRule(
+                jurisdiction="DE", may_process=True, may_index_fulltext=True,
+                may_cite_passages=True, may_export_free=True,
+                legal_basis_reference="§ 5 UrhG — amtliches Werk (DGUV-Vorschrift)",
             )
-
-        for line in lines:
-            if _HEADING_PATTERN.match(line.strip()):
-                _flush()
-                current_heading = line.strip()
-                current_body = []
-            elif current_heading is not None:
-                current_body.append(line)
-        _flush()
-
-        return sections
-
-    def classify_rights(self, record: RawRecord) -> RightsRule:
-        # Narrower than the Protocol's `RightsRule | None` on purpose: every
-        # DGUV-Vorschrift is an amtliches Werk (official work), so this source is
-        # always classifiable and never hands the runner a "cannot classify".
+        if kind is None or self.permission_reference is None:
+            return None
+        # Usable where the permission applies, but never part of a free export.
         return RightsRule(
             jurisdiction="DE", may_process=True, may_index_fulltext=True,
-            may_cite_passages=True, may_export_free=True,
-            legal_basis_reference="§ 5 UrhG — amtliches Werk (DGUV-Vorschrift)",
+            may_cite_passages=True, may_export_free=False,
+            legal_basis_reference=f"Zustimmung der DGUV: {self.permission_reference}",
         )

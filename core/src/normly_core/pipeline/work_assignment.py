@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 from normly_core.graph.domain import DocumentRepository, EdgeType
 from normly_core.pipeline.domain import RawRecord
+from normly_core.pipeline.references import resolve_reference_target
 
 _WORK_LINKING_EDGE_TYPES = {EdgeType.REPLACES, EdgeType.WITHDRAWN_BY, EdgeType.ADOPTED_FROM}
 
@@ -36,9 +37,7 @@ def determine_work_assignment(
     for reference in record.raw_references:
         if reference.edge_type not in _WORK_LINKING_EDGE_TYPES:
             continue
-        target = document_repo.find_by_designation(
-            reference.target_issuer, reference.target_designation
-        )
+        target = resolve_reference_target(reference, document_repo)
         if target is None:
             continue
         candidate_work_ids.add(target.work_id)

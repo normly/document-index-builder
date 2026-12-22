@@ -85,7 +85,14 @@ def run_build(
                 with strict_extraction(), use_pdf_config(config.docling):
                     for source in config.sources:
                         adapter = build_adapter(
-                            source.adapter, directory=source.directory, session=session
+                            source.adapter,
+                            directory=source.directory,
+                            session=session,
+                            **(
+                                {"permission_reference": source.permission_reference}
+                                if source.permission_reference is not None
+                                else {}
+                            ),
                         )
                         summary = run_adapter(adapter, session)
                         if (
