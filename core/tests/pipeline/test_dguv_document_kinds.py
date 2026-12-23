@@ -75,11 +75,20 @@ def publish(tmp_path, monkeypatch):
         opened.append(path.name)
         items = []
         for entry in documents[path.name]:
-            text, label = entry if isinstance(entry, tuple) else (entry, "text")
-            items.append(
-                (SimpleNamespace(text=text, label=label, prov=[SimpleNamespace(page_no=1)]), 0)
-            )
-        return SimpleNamespace(iterate_items=lambda: iter(items))
+            entry = entry if isinstance(entry, tuple) else (entry, "text")
+            text, label, page = (*entry, 1)[:3]
+            prov = [SimpleNamespace(page_no=page)]
+            if isinstance(text, list):
+                grid = [[SimpleNamespace(text=cell) for cell in row] for row in text]
+                items.append((SimpleNamespace(label=label, prov=prov, data=SimpleNamespace(grid=grid)), 0))
+            else:
+                items.append((SimpleNamespace(text=text, label=label, prov=prov), 0))
+        # What Docling keeps out of the reading order is only in `texts`.
+        body = [entry for entry in items if entry[0].label != "page_footer"]
+        return SimpleNamespace(
+            iterate_items=lambda: iter(body),
+            texts=[item for item, _ in items if getattr(item, "text", None)],
+        )
 
     monkeypatch.setattr(dguv, "extract_document", extract)
 
@@ -522,3 +531,148 @@ def test_permission_is_refused_for_other_adapters(db_session, tmp_path):
         build_adapter(
             "baua", directory=tmp_path, session=db_session, permission_reference=CONSENT
         )
+
+
+# --- shapes found in published Vorschriften, retold with invented text -------
+
+
+def test_table_rows_are_part_of_their_section(publish):
+    lines = [
+        *MODEL_TEXT[:9],
+        ([["Gruppe", "Stunden"], ["§ 3 Erfundene Gruppe", "2,5"]], "table"),
+        ([["§ 1 Geltungsbereich", "4"]], "document_index"),
+    ]
+    sections = _sections(publish, "dguv_vorschrift_2.pdf", lines)
+    assert sections[-1] == (
+        "Anlage 1 (zu § 2 Absatz 2 DGUV Vorschrift 2)",
+        "| Gruppe | Stunden | | § 3 Erfundene Gruppe | 2,5 |",
+    )
+
+
+def test_a_reprinted_law_is_cited_through_its_appendix(publish):
+    lines = [
+        *MODEL_TEXT,
+        "Anhang 1",
+        "§ 1 Grundsatz", "Erfundenes Gesetz, erster Paragraph.",
+        "§ 7 Anforderungen", "Erfundenes Gesetz, siebter Paragraph.",
+    ]
+    headings = [h for h, _ in _sections(publish, "dguv_vorschrift_2.pdf", lines)]
+    assert headings[-3:] == ["Anhang 1", "Anhang 1, § 1 Grundsatz", "Anhang 1, § 7 Anforderungen"]
+
+
+def test_citations_and_running_headers_open_no_section(publish):
+    lines = [
+        *MODEL_TEXT,
+        "Anlage 2", "Erste Seite.", "Anlage 2", "Zweite Seite.",
+        "§ 2", "Abs. 1 bleibt unberührt.",
+        "§ 22 Phantasieschutzgesetz lautet:", "Erfundenes Zitat.",
+    ]
+    sections = _sections(publish, "dguv_vorschrift_2.pdf", lines)
+    assert [h for h, _ in sections][-2:] == ["Anlage 1 (zu § 2 Absatz 2 DGUV Vorschrift 2)", "Anlage 2"]
+    assert sections[-1][1] == (
+        "Erste Seite. Zweite Seite. § 2 Abs. 1 bleibt unberührt. "
+        "§ 22 Phantasieschutzgesetz lautet: Erfundenes Zitat."
+    )
+
+
+def test_marker_and_title_on_separate_lines_and_untitled_paragraphs(publish):
+    lines = [
+        *MODEL_TEXT[:4],
+        ("§ 1", "section_header"), ("Geltungsbereich", "section_header"), "Erfundener Text.",
+        "§ 2 (1) Erfundener erster Absatz.",
+    ]
+    assert _sections(publish, "dguv_vorschrift_2.pdf", lines)[-2:] == [
+        ("§ 1 Geltungsbereich", "Erfundener Text."),
+        ("§ 2", "(1) Erfundener erster Absatz."),
+    ]
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        "Auszug für die Unfallkasse Hessen aus der Klassifikation der Wirtschaftszweige",
+        "Unfallkasse Hessen",
+    ],
+)
+def test_a_carrier_shown_only_as_a_logo_is_found_in_the_text(publish, evidence):
+    cover = ["DGUV Vorschrift 2", "November 2024", "Gültig ab 1. Oktober 2025"]
+    publish("dguv_vorschrift_2.pdf", [*cover, *MODEL_TEXT[4:], evidence])
+    record = _only(_adapter(publish))
+    assert (record.raw_issuer, record.edition) == ("Unfallkasse Hessen", "2024-11")
+    assert record.raw_references[0].target_edition == "2024-11"
+
+
+def test_a_date_of_entry_into_force_without_a_carrier_goes_to_review(publish):
+    publish("dguv_vorschrift_2.pdf", ["DGUV Vorschrift 2", "Gültig ab 1. Oktober 2025", *MODEL_TEXT[4:]])
+    assert _only(_adapter(publish)).raw_designation == ""
+
+
+def test_a_date_of_entry_into_force_stands_in_for_the_edition_only(publish):
+    publish(
+        "dguv_vorschrift_2.pdf",
+        ["DGUV Vorschrift 2", "Berufsgenossenschaft Holz und Metall", "Gültig ab 1. April 2025", *MODEL_TEXT[4:]],
+    )
+    record = _only(_adapter(publish))
+    assert (record.raw_issuer, record.edition) == ("BGHM", "2025-04-01")
+    assert record.raw_references[0].target_edition is None
+
+
+def test_cover_text_outside_the_reading_order_identifies_but_is_no_body_text(publish):
+    body = [(text, "text", 3) for text in ["Erfundene Betreuung im Betrieb", *MODEL_TEXT[4:]]]
+    footer = [(text, "page_footer") for text in ["DGUV Vorschrift 2", "vom 1. Juni 2001", "Juni 2001"]]
+    publish("vorschrift2.pdf", [*body, *footer])
+    record = _only(_adapter(publish))
+    assert (record.raw_designation, record.edition, record.raw_title) == (
+        "DGUV Vorschrift 2", "2001-06-01", "Erfundene Betreuung im Betrieb",
+    )
+    assert "Juni 2001" not in record.full_text
+
+
+def test_doubled_cover_lines_and_soft_hyphens(publish):
+    publish(
+        "dguv_vorschrift_2.pdf",
+        [
+            "Erfundene Be\u00adtreuung im Betrieb Erfundene Be\u00adtreuung im Betrieb",
+            "November 2024 November 2024", "DGUV Vorschrift 2 DGUV Vorschrift 2", *MODEL_TEXT[4:],
+        ],
+    )
+    record = _only(_adapter(publish))
+    assert (record.raw_title, record.edition) == ("Erfundene Betreuung im Betrieb", "2024-11")
+
+
+def test_implementing_guidance_is_neither_the_vorschrift_nor_classified(publish):
+    publish("vorschrift3da.pdf", ["DGUV Vorschrift 3 DA", "Durchführungsanweisungen", "Erfundener Text."])
+    adapter = _adapter(publish)
+    record = _only(adapter)
+    assert record.raw_designation == "DGUV Vorschrift 3 DA"
+    assert adapter.classify_rights(record) is None
+
+
+@pytest.mark.parametrize("consent", [None, CONSENT])
+def test_a_file_holding_several_works_is_refused_unread(publish, consent):
+    publish("DGUV_Vorschrift_2_und_Regel_199-001.pdf", MODEL_TEXT)
+    adapter = _adapter(publish, consent=consent)
+    record = _only(adapter)
+    assert publish.opened == []
+    assert record.full_text is None and adapter.classify_rights(record) is None
+
+
+def test_a_second_cover_inside_a_vorschrift_keeps_no_text(publish):
+    publish("dguv_vorschrift_2.pdf", [*MODEL_TEXT, "DGUV Regel 199-001", "Erfundene Erläuterung."])
+    adapter = _adapter(publish)
+    record = _only(adapter)
+    assert record.full_text is None and adapter.classify_rights(record) is None
+
+
+def test_portal_file_names_subdirectories_and_identical_files(publish, capsys):
+    publish("vorschrift2.pdf, inline.pdf", MODEL_TEXT)
+    publish("199-001.pdf, inline.pdf", ["DGUV Regel 199-001"])
+    nested = publish.directory / "Kopien"
+    nested.mkdir()
+    (nested / "vorschrift2.pdf, inline.pdf").write_bytes(
+        (publish.directory / "vorschrift2.pdf, inline.pdf").read_bytes()
+    )
+    records = list(_adapter(publish).fetch())
+    assert {r.raw_designation for r in records} == {"DGUV Regel 199-001", "DGUV Vorschrift 2"}
+    assert len(publish.opened) == 1
+    assert "same file as" in capsys.readouterr().err

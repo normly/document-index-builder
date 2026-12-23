@@ -132,3 +132,14 @@ Run in a workspace without the prepared Docling and embedding models. PostgreSQL
 - Pipeline and graph suites: **380 passed, 5 skipped, 35 failed**. The same 35 tests fail without this change in that workspace; they need the models or real table extraction.
 - Exchange and migration suites: **99 passed**. API and repository suites: **70 passed, 3 skipped**.
 - **Not run:** any test with the real Docling or embedding model, and any real DGUV document. Both are outstanding before the adapter can be called verified.
+
+## DGUV adapter with real models and documents — 2026-12-23
+
+Locked environment (`uv sync --locked`, Python 3.12), pinned Docling and e5 weights, CPU only.
+
+- Full suite before the changes below: **585 passed, 7 skipped**. The 35 failures noted on 2026-12-22 came from the missing models.
+- Both images built; image boundaries **3 passed**; `tests/container_smoke.py` passed (two signed releases, import, search, update, refused bad signature). The builds used a base image with this environment's proxy certificate.
+- Real ingestion of the DGUV files in the private raw-data repository: 18 distinct files, 0 failed. 15 Vorschriften stored with 342 embedded segments, including eight carrier versions. Refused without text: one Regel, one Durchführungsanweisung, one PDF binding a Vorschrift with a Regel.
+- That run exposed and now covers: table rows missing from the text, carriers named only in the imprint, a reprinted law cited as the Vorschrift's own paragraphs, designations printed inside the cover picture, portal file names and subdirectories.
+- **Open:** segments are embedded whole, but the model reads 512 tokens. 68 of 342 segments are longer; about 36 % of all tokens reach a vector. This concerns every adapter.
+- **Not checked by a person:** the extracted headings and tables against the rendered PDFs. No protected publication was processed.
