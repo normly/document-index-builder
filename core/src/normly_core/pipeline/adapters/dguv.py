@@ -847,6 +847,39 @@ def _find_issuer(front: list[str], all_lines: list[str], path: Path) -> str | No
     return "DGUV"
 
 
+def _adopted_from_model(designation: str, edition: str | None) -> RawReference:
+    return RawReference(
+        target_issuer="DGUV", target_designation=designation,
+        edge_type=EdgeType.ADOPTED_FROM, target_edition=edition,
+    )
+
+
+# DGUV publishes this Regel, like the Vorschrift 2 it explains, as a model
+# text that every carrier completes and issues itself.
+_CARRIER_ISSUED_PUBLICATIONS = frozenset({"DGUV Regel 100-002"})
+_MODEL_PLACEHOLDER = re.compile(r"jeweiligen\s+Unfallversicherungsträgers\s+einsetzen")
+
+
+def _find_publication_issuer(front: list[str], lines: list[str], path: Path) -> str | None:
+    """
+    Tell the model text of a carrier-issued publication from a carrier's own.
+
+    The imprint names the DGUV in both, and the carrier stands in the preface.
+    The model text shows by the places it leaves for the carrier to fill in.
+    As for a Vorschrift, `None` means the issuer is unclear.
+    """
+    sections = _split_sections(lines, _is_publication_heading)[1]
+    preface = find_carriers(
+        " ".join(line for heading, body in sections if "Vorbemerkung" in heading for line in body)
+    )
+    cover = find_carriers(" ".join(front))
+    named = (preface & cover) or (preface | cover)
+    if _MODEL_PLACEHOLDER.search(" ".join(lines)):
+        named.add("DGUV")
+    named |= find_carriers(path.stem.replace("_", " ").replace("-", " ").upper())
+    return named.pop() if len(named) == 1 else None
+
+
 # --- Structure --------------------------------------------------------------
 
 # Dot leaders mark a table of contents. Its lines look exactly like headings.
@@ -895,6 +928,20 @@ def _clean(text: str) -> str:
     half = len(words) // 2
     if half >= 2 and len(words) % 2 == 0 and words[:half] == words[half:]:
         return " ".join(words[:half])
+    return text
+
+
+def _item_text(item: object) -> str:
+    """
+    The item's text, with the number Docling keeps apart from list items.
+
+    Without it "(3)" and "2." would be missing, and with them every way to
+    cite a paragraph or number inside a section.
+    """
+    text = _clean(getattr(item, "text", None) or "")
+    marker = getattr(item, "marker", None) or ""
+    if text and getattr(item, "enumerated", False) and not text.startswith(marker):
+        return f"{marker} {text}"
     return text
 
 
@@ -1117,7 +1164,7 @@ def _qualify_reprinted_paragraphs(
     return qualified
 
 
-def _informative_preamble(lines: list[str], record: RawRecord) -> str:
+def _informative_preamble(lines: list[str], record: RawRecord) -> list[str]:
     """Drop cover lines that only repeat metadata; return the rest."""
     kept = []
     for line in lines:
@@ -1127,9 +1174,8 @@ def _informative_preamble(lines: list[str], record: RawRecord) -> str:
         if record.raw_title and text == _canonical(record.raw_title):
             continue
         kept.append(line)
-    text = " ".join(kept)
     # A bare publisher line or date is not worth a segment of its own.
-    return text if len(text.split()) >= 8 else ""
+    return kept if len(" ".join(kept).split()) >= 8 else []
 
 
 # --- Batch ------------------------------------------------------------------
@@ -1249,7 +1295,7 @@ class DguvAdapter:
 
         document = extract_document(pdf_path)
         items = [
-            (_clean(getattr(item, "text", None) or ""), item)
+            (_item_text(item), item)
             for item, _level in document.iterate_items()
         ]
         blocks = _join_split_markers(
@@ -1277,17 +1323,11 @@ class DguvAdapter:
             if issuer is not None and issuer != "DGUV":
                 effective = _effective_date(front)
                 edition = edition or effective
+                # A date of entry into force names no model edition.
+                dated_by_effect = effective and effective.startswith(identity.edition or "")
                 references.append(
-                    RawReference(
-                        target_issuer="DGUV",
-                        target_designation=identity.designation,
-                        edge_type=EdgeType.ADOPTED_FROM,
-                        # A date of entry into force names no model edition.
-                        target_edition=(
-                            None
-                            if effective and effective.startswith(identity.edition or "")
-                            else identity.edition
-                        ),
+                    _adopted_from_model(
+                        identity.designation, None if dated_by_effect else identity.edition
                     )
                 )
             if predecessor is not None:
@@ -1300,6 +1340,10 @@ class DguvAdapter:
                     _publication_lines(text, item_label(item)) if text else _table_lines(item)
                 )
             ]
+            if identity.designation in _CARRIER_ISSUED_PUBLICATIONS:
+                issuer = _find_publication_issuer(self._front_matter(leading), lines, pdf_path)
+                if issuer is not None and issuer != "DGUV":
+                    references.append(_adopted_from_model(identity.designation, edition))
 
         if kind == VORSCHRIFT and any(
             _PROTECTED_TITLE_LINE.fullmatch(_canonical(text)) for text, _ in items
@@ -1388,24 +1432,34 @@ class DguvAdapter:
         indexing it again would double every search hit. If the sections do
         differ, two texts claim one identity, and that is for a person to
         decide: the later record loses its designation and goes to review.
+
+        A record without an edition would be filed under any edition of its
+        designation, so it is compared with all of them, after the dated ones.
         """
-        first: dict[tuple[str | None, str, str], tuple[Path, RawRecord]] = {}
+        known: dict[tuple[str | None, str], list[tuple[Path, RawRecord]]] = {}
         records: list[RawRecord] = []
-        for path, record in read:
-            if not record.raw_designation or not record.edition or record.full_text is None:
+        for path, record in sorted(read, key=lambda entry: not entry[1].edition):
+            if not record.raw_designation or record.full_text is None:
                 records.append(record)
                 continue
-            key = (record.raw_issuer, record.raw_designation, record.edition)
-            known = first.setdefault(key, (path, record))
-            if known[1] is record:
-                records.append(record)
-                continue
+            others = known.setdefault((record.raw_issuer, record.raw_designation), [])
+            rivals = [
+                (other_path, other)
+                for other_path, other in others
+                if not record.edition or other.edition == record.edition
+            ]
             label = f"{record.raw_designation} ({record.raw_issuer}, {record.edition})"
-            if self._section_texts(known[1]) == self._section_texts(record):
-                print(f"skipping {path}: same text as {known[0]}, {label}", file=sys.stderr)
+            texts = self._section_texts(record) if rivals else []
+            copy_of = next((p for p, other in rivals if self._section_texts(other) == texts), None)
+            if copy_of is not None:
+                print(f"skipping {path}: same text as {copy_of}, {label}", file=sys.stderr)
                 continue
-            print(f"review {path}: differs from {known[0]}, both {label}", file=sys.stderr)
-            records.append(replace(record, raw_designation="", raw_references=[]))
+            if rivals:
+                print(f"review {path}: differs from {rivals[0][0]}, both {label}", file=sys.stderr)
+                records.append(replace(record, raw_designation="", raw_references=[]))
+                continue
+            others.append((path, record))
+            records.append(record)
         return records
 
     def _section_texts(self, record: RawRecord) -> list[tuple[str | None, str]]:
@@ -1427,18 +1481,19 @@ class DguvAdapter:
         if not sections:
             # No recognisable heading: one section, never zero. An empty
             # result would drop the text without anybody noticing.
-            text = " ".join(record.full_text.split())
-            return [RawSection(sequence_number=1, heading=None, text=text)]
+            return [
+                RawSection.from_blocks(
+                    sequence_number=1, heading=None, blocks=record.full_text.splitlines()
+                )
+            ]
 
-        found: list[tuple[str | None, str]] = [
-            (heading, " ".join(body)) for heading, body in sections
-        ]
+        found: list[tuple[str | None, list[str]]] = list(sections)
         introduction = _informative_preamble(preamble, record)
         if introduction:
             found.insert(0, (None, introduction))
         return [
-            RawSection(sequence_number=number, heading=heading, text=text)
-            for number, (heading, text) in enumerate(found, start=1)
+            RawSection.from_blocks(sequence_number=number, heading=heading, blocks=blocks)
+            for number, (heading, blocks) in enumerate(found, start=1)
         ]
 
     def classify_rights(self, record: RawRecord) -> RightsRule | None:

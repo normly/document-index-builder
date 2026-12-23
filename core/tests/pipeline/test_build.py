@@ -86,6 +86,9 @@ def test_build_exports_verified_ids_and_refuses_different_build_identity(
     from .test_runner import _FakeAdapter
 
     class FakeEmbeddingModel:
+        def count_tokens(self, text):
+            return len(text.split())
+
         def embed(self, text):
             return [1.0] + [0.0] * 1023
 
@@ -214,6 +217,9 @@ def test_pending_conflicting_work_review_blocks_release_even_when_summary_is_zer
     from .test_runner import _FakeAdapter
 
     class Model:
+        def count_tokens(self, text):
+            return len(text.split())
+
         def embed(self, text):
             return [1.0] + [0.0] * 1023
 
@@ -288,6 +294,9 @@ def test_changed_builder_implementation_cannot_reuse_existing_deliveries(
     from .test_runner import _FakeAdapter
 
     class Model:
+        def count_tokens(self, text):
+            return len(text.split())
+
         def embed(self, text):
             return [1.0] + [0.0] * 1023
 

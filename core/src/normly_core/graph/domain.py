@@ -551,7 +551,32 @@ class SegmentRepository(Protocol):
 
     def find_similar_segments_for_jurisdiction(
         self, query_vector: list[float], jurisdiction: str, model_name: str, limit: int = 5,
-    ) -> list[Segment]: ...
+    ) -> list[Segment]:
+        """The closest visible segments, each at most once, closest first."""
+        ...
+
+    def find_similar_passages_for_jurisdiction(
+        self, query_vector: list[float], jurisdiction: str, model_name: str, limit: int = 5,
+    ) -> list["SegmentMatch"]:
+        """
+        Like `find_similar_segments_for_jurisdiction`, with each segment's best
+        passage. A long segment has one vector per passage; its closest one
+        decides its rank.
+        """
+        ...
+
+@dataclass(frozen=True)
+class SegmentMatch:
+    """A segment found by similarity and where in its text the match lies."""
+
+    segment: Segment
+    distance: float
+    text_start: int
+    text_end: int
+
+    @property
+    def passage(self) -> str:
+        return self.segment.text[self.text_start : self.text_end]
 
 @dataclass(frozen=True)
 class Embedding:
@@ -561,6 +586,10 @@ class Embedding:
     model_name: str
     vector: list[float]
     created_at: datetime
+    passage_number: int = 1
+    text_start: int = 0
+    #: `None` when the vector stands for the segment up to its end.
+    text_end: int | None = None
 
 class EmbeddingRepository(Protocol):
     """
@@ -580,8 +609,14 @@ class EmbeddingRepository(Protocol):
         delivery_id: uuid.UUID,
         model_name: str,
         vector: list[float],
+        passage_number: int = 1,
+        text_start: int = 0,
+        text_end: int | None = None,
     ) -> tuple[Embedding, bool]:
-        """Store one embedding; return it and whether this call created it."""
+        """
+        Store one passage's embedding; return it and whether this call created
+        it. The defaults describe a segment embedded as a whole.
+        """
         ...
 
 @dataclass(frozen=True)

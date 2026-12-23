@@ -141,5 +141,22 @@ Locked environment (`uv sync --locked`, Python 3.12), pinned Docling and e5 weig
 - Both images built; image boundaries **3 passed**; `tests/container_smoke.py` passed (two signed releases, import, search, update, refused bad signature). The builds used a base image with this environment's proxy certificate.
 - Real ingestion of the DGUV files in the private raw-data repository: 18 distinct files, 0 failed. 15 Vorschriften stored with 342 embedded segments, including eight carrier versions. Refused without text: one Regel, one Durchführungsanweisung, one PDF binding a Vorschrift with a Regel.
 - That run exposed and now covers: table rows missing from the text, carriers named only in the imprint, a reprinted law cited as the Vorschrift's own paragraphs, designations printed inside the cover picture, portal file names and subdirectories.
-- **Open:** segments are embedded whole, but the model reads 512 tokens. 68 of 342 segments are longer; about 36 % of all tokens reach a vector. This concerns every adapter.
+- Found in that run: segments were embedded whole, but the model reads 512 tokens. 68 of 342 segments are longer; about 36 % of all tokens reach a vector. This concerned every adapter and is resolved by the passages below.
 - **Not checked by a person:** the extracted headings and tables against the rendered PDFs. No protected publication was processed.
+
+## Passages for long sections — 2026-12-23
+
+Same environment, real Docling and e5 weights. 15 Vorschriften with 342 segments; the split gives 878 embeddings, at most 54 for one segment.
+
+| Search over these segments | One vector per segment | Passages |
+| --- | --- | --- |
+| 30 questions, right segment first | 63 % | 87 % |
+| 30 questions, right segment in the first five | 87 % | 100 % |
+| 221 phrases from beyond the model's limit, right segment in the first five | 20 % | 74 % |
+
+- The passage figures for the 30 questions come from the repository search on the ingested database. All other figures were computed in memory from the same texts; there the first row gives 90 %. The index returned the same results as an exact search.
+- Naming the origin in front of short sections as well, not only in front of parts, raised the first row from 83 % to 90 % in memory, so it is done for all.
+- The questions were written, and their expected sections chosen, by the author of the change. They compare the two versions; they are not an independent measure of quality. Only DGUV-Vorschriften were measured.
+- Full suite: **651 passed, 7 skipped, 1 failed**. The failing readiness test named exchange version 1; after correcting it and simplifying one query, the API readiness and graph suites passed (**163 passed**). The full suite was not repeated.
+- Both images rebuilt; image boundaries **3 passed**; `tests/container_smoke.py` passed.
+- **Not checked:** DGUV Regel 100-002. Its carrier detection was tested with invented text only, because no permission for the protected Regeln is on record.

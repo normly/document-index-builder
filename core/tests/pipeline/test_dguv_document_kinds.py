@@ -104,6 +104,9 @@ def publish(tmp_path, monkeypatch):
 @pytest.fixture()
 def fake_embeddings(monkeypatch):
     class Model:
+        def count_tokens(self, text):
+            return len(text.split())
+
         def embed(self, _text):
             return [1.0] + [0.0] * 1023
 
@@ -676,3 +679,100 @@ def test_portal_file_names_subdirectories_and_identical_files(publish, capsys):
     assert {r.raw_designation for r in records} == {"DGUV Regel 199-001", "DGUV Vorschrift 2"}
     assert len(publish.opened) == 1
     assert "same file as" in capsys.readouterr().err
+
+
+def test_list_numbers_and_block_starts_reach_the_section(publish, monkeypatch):
+    publish("dguv_vorschrift_2.pdf", MODEL_TEXT[:5])
+    original = dguv.extract_document
+
+    def with_list(path):
+        document = original(path)
+        items = [item for item, _ in document.iterate_items()]
+        prov = [SimpleNamespace(page_no=1)]
+        for marker, enumerated, text in [("(1)", True, "Erster Absatz."), ("-", False, "Punkt.")]:
+            items.append(SimpleNamespace(
+                text=text, label="list_item", prov=prov, marker=marker, enumerated=enumerated,
+            ))
+        return SimpleNamespace(iterate_items=lambda: ((item, 0) for item in items), texts=items)
+
+    monkeypatch.setattr(dguv, "extract_document", with_list)
+    adapter = _adapter(publish)
+    section = adapter.extract_structure(_only(adapter))[-1]
+    assert section.text == "(1) Erster Absatz. Punkt."
+    assert [section.text[start:][:3] for start in section.block_starts] == ["(1)", "Pun"]
+
+
+# --- a Regel that carriers issue themselves ---------------------------------
+
+
+def _regel_100_002(*preface, edition="November 2024", body="Erfundener Text."):
+    return [
+        "DGUV Regel 100-002", "Erfundene Erläuterungen", edition,
+        "Herausgegeben von: Deutsche Gesetzliche Unfallversicherung e.V.",
+        *([("Vorbemerkung", "section_header"), *preface] if preface else []),
+        ("1 Zweck", "section_header"), body,
+    ]
+
+
+PLACEHOLDER = "[Regelungen des jeweiligen Unfallversicherungsträgers einsetzen]"
+
+
+@pytest.mark.parametrize("name, lines, issuer", [
+    ("regel.pdf", _regel_100_002("Erfunden.", body=PLACEHOLDER), "DGUV"),
+    ("regel.pdf", _regel_100_002("Diese Fassung gilt für die VBG."), "VBG"),
+    ("regel.pdf", _regel_100_002("Fassung der Unfallkasse Rheinland-Pfalz."), "Unfallkasse Rheinland-Pfalz"),
+    # Neither a carrier nor an open place, two carriers, or both signs at once.
+    ("regel.pdf", _regel_100_002("Erfunden."), None),
+    ("regel.pdf", _regel_100_002("Erfunden von VBG und BGN."), None),
+    ("regel.pdf", _regel_100_002("Diese Fassung gilt für die VBG.", body=PLACEHOLDER), None),
+    ("regel_bgn.pdf", _regel_100_002("Diese Fassung gilt für die VBG."), None),
+])
+def test_regel_100_002_is_told_apart_by_its_preface(publish, name, lines, issuer):
+    publish(f"dguv_{name}", lines)
+    record = _only(_adapter(publish, consent=CONSENT))
+    assert record.raw_issuer == issuer
+    assert record.raw_designation == ("DGUV Regel 100-002" if issuer else "")
+
+
+def test_carrier_versions_of_regel_100_002_stay_separate_documents(
+    db_session, publish, fake_embeddings
+):
+    publish("dguv_regel_a.pdf", _regel_100_002("Diese Fassung gilt für die VBG.", body="Erfunden A."))
+    publish("dguv_regel_b.pdf", _regel_100_002("Diese Fassung gilt für die BGN.", body="Erfunden B."))
+    publish("dguv_regel_c.pdf", _regel_100_002("Erfunden.", body=PLACEHOLDER))
+    summary = _run(publish, db_session, consent=CONSENT)
+    assert (summary.documents_created, summary.records_enqueued_for_review) == (3, 0)
+    documents = PostgresDocumentRepository(db_session)
+    model, vbg, bgn = (
+        documents.find_by_designation(issuer, "DGUV Regel 100-002", edition="2024-11")
+        for issuer in ("DGUV", "VBG", "BGN")
+    )
+    assert model.work_id == vbg.work_id == bgn.work_id
+    assert vbg.id not in {d.id for d in documents.list_exportable_documents_for_jurisdiction("DE")}
+
+
+def test_regel_100_002_stays_unread_without_permission(publish):
+    publish("dguv_regel_100-002.pdf", _regel_100_002("Diese Fassung gilt für die VBG."))
+    adapter = _adapter(publish)
+    assert adapter.classify_rights(_only(adapter)) is None
+    assert publish.opened == []
+
+
+def test_other_publications_keep_their_number_as_identity(publish):
+    publish("dguv_information.pdf", [*INFORMATION[:3], "Herausgegeben von: BG RCI", *INFORMATION[3:]])
+    record = _only(_adapter(publish, consent=CONSENT))
+    assert (record.raw_issuer, record.raw_designation) == ("DGUV", "DGUV Information 299-001")
+
+
+def test_an_undated_text_is_not_merged_into_a_dated_one(publish, capsys):
+    undated = [line for line in MODEL_TEXT if not line.startswith("Fassung")]
+    publish("dguv_a.pdf", [*undated, "Ein abweichender Satz."])
+    publish("dguv_b.pdf", MODEL_TEXT)
+    publish("dguv_c.pdf", undated)
+    records = list(_adapter(publish).fetch())
+    assert sorted((r.raw_designation, r.edition) for r in records if r.raw_designation) == [
+        ("DGUV Vorschrift 2", "2024-11")
+    ]
+    assert len(records) == 2
+    errors = capsys.readouterr().err
+    assert "review" in errors and "same text" in errors

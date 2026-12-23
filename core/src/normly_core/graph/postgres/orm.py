@@ -336,12 +336,20 @@ class EmbeddingORM(Base):
     )
     model_name: Mapped[str]
     vector: Mapped[list[float]] = mapped_column(Vector(1024))
+    # Which passage of the segment's text the vector stands for. `text_end` is
+    # NULL for a vector of the whole segment.
+    passage_number: Mapped[int] = mapped_column(server_default="1", default=1)
+    text_start: Mapped[int] = mapped_column(server_default="0", default=0)
+    text_end: Mapped[int | None]
     created_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), server_default=sa.func.now()
     )
 
     __table_args__ = (
-        sa.UniqueConstraint("segment_id", "model_name", name="uq_embedding_segment_model"),
+        sa.UniqueConstraint(
+            "segment_id", "model_name", "passage_number",
+            name="uq_embedding_segment_model_passage",
+        ),
     )
 
 class DocumentEmbeddingORM(Base):

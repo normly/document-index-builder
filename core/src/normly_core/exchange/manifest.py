@@ -8,7 +8,8 @@ from pathlib import Path
 
 #: Version of the dump layout, independent of the Alembic revision. Bump when
 #: manifest or Parquet column semantics change incompatibly.
-EXCHANGE_SCHEMA_VERSION = 1
+#: 2: embedding rows carry the passage of the segment they stand for.
+EXCHANGE_SCHEMA_VERSION = 2
 EMBEDDING_DIMENSION = 1024
 
 

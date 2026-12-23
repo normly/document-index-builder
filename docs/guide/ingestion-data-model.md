@@ -103,6 +103,9 @@ erDiagram
         uuid segment_id FK
         uuid delivery_id FK
         string model_name
+        int passage_number
+        int text_start
+        int text_end
         vector vector_1024
     }
     DOCUMENT_EMBEDDING {
@@ -144,8 +147,10 @@ These are foreign-key relationships, not nested JSON columns. In particular:
   segments, and a document-level search embedding in separate rows.
 - Each `Segment` belongs to one document and one delivery. Its extracted
   heading/text are stored on the `segment` row.
-- Each segment embedding belongs to a segment and records its delivery and
-  model. The vector column is PostgreSQL `vector(1024)`.
+- Each segment embedding belongs to a segment and records its delivery, its
+  model and the part of the segment text it stands for. A long segment has one
+  embedding per [passage](ingestion-data-flow.md#passages); an empty `text_end`
+  means the end of the text. The vector column is PostgreSQL `vector(1024)`.
 - A `DocumentEmbedding` is separate from segment embeddings. Its source text is
   built from the primary designation and, when available, the first title.
 - Rights are keyed by `(document_id, jurisdiction)`. `may_index_fulltext`

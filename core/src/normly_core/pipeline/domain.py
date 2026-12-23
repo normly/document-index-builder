@@ -26,6 +26,26 @@ class RawSection:
     sequence_number: int
     heading: str | None
     text: str
+    # Offsets in `text` where the source starts a new paragraph, list item or
+    # table row. Long sections are split for embedding along them.
+    block_starts: tuple[int, ...] = ()
+
+    @classmethod
+    def from_blocks(
+        cls, *, sequence_number: int, heading: str | None, blocks: Iterable[str]
+    ) -> "RawSection":
+        """Join the blocks with spaces and remember where each one starts."""
+        parts = [stripped for block in blocks if (stripped := block.strip())]
+        starts, position = [], 0
+        for part in parts:
+            starts.append(position)
+            position += len(part) + 1
+        return cls(
+            sequence_number=sequence_number,
+            heading=heading,
+            text=" ".join(parts),
+            block_starts=tuple(starts),
+        )
 
 
 @dataclass(frozen=True)

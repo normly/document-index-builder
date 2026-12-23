@@ -2,12 +2,13 @@
 # Copyright (C) 2026 normly contributors
 
 import uuid
+from typing import Any
 
 from datetime import date, datetime
 
 import sqlalchemy as sa
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
@@ -15,7 +16,7 @@ from sqlalchemy.exc import IntegrityError
 
 from sqlalchemy.orm import Session, aliased
 
-from normly_core.graph.domain import ContradictoryWorkMergeError, DeliveryRepository, Delivery, DocumentEmbeddingRepository, Document, DocumentDesignation, DocumentEmbedding, DocumentRepository, DocumentTitle, EdgeRepository, Edge, EdgeType, Embedding, EmbeddingRepository, IdentityResolutionCase, IdentityResolutionCaseType, IdentityResolutionStatus, IdentityResolutionRepository, LegalBasisCategory, Layer, RateLimitRepository, RightsClassification, RightsRepository, Segment, SegmentRepository, Source, SourceRepository, TdmOptOutResult, WithdrawnDeliveryError, Work, WorkRepository, WorkCreatedVia, WorkSearchHit, WorkStatus, WorkStructure, WorkStructureEntry
+from normly_core.graph.domain import ContradictoryWorkMergeError, DeliveryRepository, Delivery, DocumentEmbeddingRepository, Document, DocumentDesignation, DocumentEmbedding, DocumentRepository, DocumentTitle, EdgeRepository, Edge, EdgeType, Embedding, EmbeddingRepository, IdentityResolutionCase, IdentityResolutionCaseType, IdentityResolutionStatus, IdentityResolutionRepository, LegalBasisCategory, Layer, RateLimitRepository, RightsClassification, RightsRepository, Segment, SegmentMatch, SegmentRepository, Source, SourceRepository, TdmOptOutResult, WithdrawnDeliveryError, Work, WorkRepository, WorkCreatedVia, WorkSearchHit, WorkStatus, WorkStructure, WorkStructureEntry
 
 from normly_core.graph.postgres.orm import DeliveryORM, DocumentORM, DocumentDesignationORM, DocumentEmbeddingORM, DocumentTitleORM, EdgeORM, EmbeddingORM, IdentityResolutionCaseORM, RateLimitBucketORM, RightsClassificationORM, SegmentORM, SourceORM, WorkORM
 
@@ -1311,6 +1312,7 @@ def _segment_to_domain(orm: SegmentORM) -> Segment:
     )
 
 _CHAT_SEGMENT_MAX_COSINE_DISTANCE = 0.75
+_PASSAGES_PER_SEGMENT = 8
 
 class PostgresSegmentRepository(SegmentRepository):
     def __init__(self, session: Session):
@@ -1440,6 +1442,16 @@ class PostgresSegmentRepository(SegmentRepository):
     def find_similar_segments_for_jurisdiction(
         self, query_vector: list[float], jurisdiction: str, model_name: str, limit: int = 5,
     ) -> list[Segment]:
+        return [
+            match.segment
+            for match in self.find_similar_passages_for_jurisdiction(
+                query_vector, jurisdiction, model_name, limit
+            )
+        ]
+
+    def find_similar_passages_for_jurisdiction(
+        self, query_vector: list[float], jurisdiction: str, model_name: str, limit: int = 5,
+    ) -> list[SegmentMatch]:
         # Same read gate as list_segments_for_jurisdiction (may_process AND
         # may_index_fulltext AND not revoked) -- similarity search is a
         # different sort order over the same visible set, not a second rights
@@ -1447,9 +1459,15 @@ class PostgresSegmentRepository(SegmentRepository):
         # two different embedding models in one ORDER BY would compare
         # distances that live in unrelated vector spaces and return
         # meaningless nonsense silently.
-        rows = self._session.execute(
-            select(SegmentORM)
-            .join(EmbeddingORM, EmbeddingORM.segment_id == SegmentORM.id)
+        if limit <= 0:
+            return []
+        distance = EmbeddingORM.vector.cosine_distance(query_vector)
+        nearest = (
+            select(
+                EmbeddingORM.segment_id, EmbeddingORM.text_start, EmbeddingORM.text_end,
+                distance.label("distance"),
+            )
+            .join(SegmentORM, EmbeddingORM.segment_id == SegmentORM.id)
             .join(
                 RightsClassificationORM,
                 RightsClassificationORM.document_id == SegmentORM.document_id,
@@ -1460,13 +1478,44 @@ class PostgresSegmentRepository(SegmentRepository):
                 RightsClassificationORM.may_index_fulltext.is_(True),
                 RightsClassificationORM.revoked_at.is_(None),
                 EmbeddingORM.model_name == model_name,
-                EmbeddingORM.vector.cosine_distance(query_vector)
-                <= _CHAT_SEGMENT_MAX_COSINE_DISTANCE,
+                distance <= _CHAT_SEGMENT_MAX_COSINE_DISTANCE,
             )
-            .order_by(EmbeddingORM.vector.cosine_distance(query_vector))
-            .limit(limit)
-        ).scalars()
-        return [_segment_to_domain(row) for row in rows]
+        )
+        # A window of the nearest vectors, which the HNSW index can serve, is
+        # enough unless a few segments fill it with their passages. Then only
+        # ranking every segment by its best passage finds the others.
+        window = self._session.execute(
+            nearest.order_by(distance).limit(limit * _PASSAGES_PER_SEGMENT)
+        ).all()
+        best: dict[uuid.UUID, Any] = {}
+        for row in window:
+            best.setdefault(row.segment_id, row)
+        if len(best) < limit and window:
+            passages = nearest.add_columns(
+                func.row_number()
+                .over(partition_by=EmbeddingORM.segment_id, order_by=distance)
+                .label("place")
+            ).subquery()
+            best = {
+                row.segment_id: row
+                for row in self._session.execute(select(passages).where(passages.c.place == 1))
+            }
+        ranked = sorted(best.values(), key=lambda row: (row.distance, str(row.segment_id)))[:limit]
+        segments = {
+            orm.id: orm
+            for orm in self._session.execute(
+                select(SegmentORM).where(SegmentORM.id.in_([row.segment_id for row in ranked]))
+            ).scalars()
+        }
+        return [
+            SegmentMatch(
+                segment=(segment := _segment_to_domain(segments[row.segment_id])),
+                distance=row.distance,
+                text_start=row.text_start,
+                text_end=row.text_end if row.text_end is not None else len(segment.text),
+            )
+            for row in ranked
+        ]
 
 def _embedding_to_domain(orm: EmbeddingORM) -> Embedding:
     return Embedding(
@@ -1476,6 +1525,9 @@ def _embedding_to_domain(orm: EmbeddingORM) -> Embedding:
         model_name=orm.model_name,
         vector=list(orm.vector),
         created_at=orm.created_at,
+        passage_number=orm.passage_number,
+        text_start=orm.text_start,
+        text_end=orm.text_end,
     )
 
 class PostgresEmbeddingRepository(EmbeddingRepository):
@@ -1489,6 +1541,9 @@ class PostgresEmbeddingRepository(EmbeddingRepository):
         delivery_id: uuid.UUID,
         model_name: str,
         vector: list[float],
+        passage_number: int = 1,
+        text_start: int = 0,
+        text_end: int | None = None,
     ) -> tuple[Embedding, bool]:
         _require_active_delivery(self._session, delivery_id)
 
@@ -1496,6 +1551,7 @@ class PostgresEmbeddingRepository(EmbeddingRepository):
             select(EmbeddingORM).where(
                 EmbeddingORM.segment_id == segment_id,
                 EmbeddingORM.model_name == model_name,
+                EmbeddingORM.passage_number == passage_number,
             )
         ).scalar_one_or_none()
         if existing is not None:
@@ -1507,6 +1563,9 @@ class PostgresEmbeddingRepository(EmbeddingRepository):
             delivery_id=delivery_id,
             model_name=model_name,
             vector=vector,
+            passage_number=passage_number,
+            text_start=text_start,
+            text_end=text_end,
         )
         try:
             with self._session.begin_nested():
@@ -1517,6 +1576,7 @@ class PostgresEmbeddingRepository(EmbeddingRepository):
                 select(EmbeddingORM).where(
                     EmbeddingORM.segment_id == segment_id,
                     EmbeddingORM.model_name == model_name,
+                    EmbeddingORM.passage_number == passage_number,
                 )
             ).scalar_one_or_none()
             if existing is None:
@@ -1525,7 +1585,7 @@ class PostgresEmbeddingRepository(EmbeddingRepository):
         return _embedding_to_domain(orm), True
 
     def get_embedding_unchecked(
-        self, segment_id: uuid.UUID, model_name: str
+        self, segment_id: uuid.UUID, model_name: str, passage_number: int = 1
     ) -> Embedding | None:
         """
         Fetch one embedding without any rights gate.
@@ -1539,6 +1599,7 @@ class PostgresEmbeddingRepository(EmbeddingRepository):
             select(EmbeddingORM).where(
                 EmbeddingORM.segment_id == segment_id,
                 EmbeddingORM.model_name == model_name,
+                EmbeddingORM.passage_number == passage_number,
             )
         ).scalar_one_or_none()
         return _embedding_to_domain(orm) if orm else None

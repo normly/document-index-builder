@@ -70,12 +70,15 @@ indexing is permitted:
 RawSection
 ├── sequence_number: int
 ├── heading: str | None
-└── text: str
+├── text: str
+└── block_starts: tuple[int, ...]   # where a paragraph, list item or table row begins
 ```
 
 The runner resolves a `RawRecord` to a `Document` and associated relational
-rows. Each `RawSection` becomes a `Segment`; each segment's text is embedded
-and stored in a related `Embedding` row. Separately, the document's primary
+rows. Each `RawSection` becomes a `Segment`, the unit that is cited. The
+embedding model reads 512 tokens, so a longer section is split into passages,
+and each passage is stored as one `Embedding` row (see
+[Passages](#passages)). Separately, the document's primary
 designation and first title (when present) form the text for a
 `DocumentEmbedding`. Vectors use the configured embedding model and are stored
 as 1024-dimensional pgvector values.
@@ -86,6 +89,31 @@ outputs; Markdown sidecars are optional and require the applicable free-export
 right. Inspection writes files without running the database, chunking, or
 embedding stages.
 
+## Passages
+
+```text
+Segment "Anlage 2"  ├──────── (1) ────────┼── (2) ──┼──────── table ────────┤
+Embedding rows      [passage 1           ][ 2      ][ 3        ][ 4         ]
+```
+
+A section that fits the model stays one passage. Otherwise
+`pipeline/passages.py` cuts at the coarsest boundary that yields pieces of about
+400 tokens: numbered paragraphs and subsections, then numbered items, then
+letters and bullets, then text blocks and table rows, then sentences. Cutting
+between words is the last resort. Neighbouring pieces are packed together up to
+that size, except numbered paragraphs, which are joined only when one of them is
+under 80 tokens.
+
+`text_start` and `text_end` say which part of the segment a vector stands for.
+Together the passages cover the segment without a gap. The text given to the
+model has additions that are not part of the segment text and are never cited:
+the document, section and paragraph it comes from, the sentence an enumeration
+hangs on, a table's header row, and one sentence of overlap where running text
+is cut.
+
+In a search the best passage decides a segment's rank, and each segment appears
+once.
+
 ## Code map
 
 - `core/src/normly_core/pipeline/docling_extraction.py` — PDF conversion to
@@ -94,6 +122,8 @@ embedding stages.
   and section extraction.
 - `core/src/normly_core/pipeline/domain.py` — `RawRecord`, `RawReference`, and
   `RawSection` types.
+- `core/src/normly_core/pipeline/passages.py` — splitting sections for the
+  embedding model.
 - `core/src/normly_core/pipeline/runner.py` — rights/identity gates and
   repository writes.
 - `core/src/normly_core/graph/postgres/orm.py` — PostgreSQL table mappings.

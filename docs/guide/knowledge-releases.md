@@ -1,6 +1,6 @@
 # Signed knowledge releases
 
-The ADR-025 exchange format is unchanged: Parquet parts per knowledge table, `manifest.json`, and Ed25519 `manifest.json.sig`. The signature authenticates the exact manifest bytes; the manifest authenticates each part by checksum and row count. It records exchange schema version (currently 1), immutable dump version/time, source deliveries, model name(s), pinned model revision and vector dimension (1024). Exchange versions are not Alembic revisions.
+The ADR-025 exchange format is kept: Parquet parts per knowledge table, `manifest.json`, and Ed25519 `manifest.json.sig`. The signature authenticates the exact manifest bytes; the manifest authenticates each part by checksum and row count. It records exchange schema version (currently 2; since version 2 a segment can have several embeddings, and a release of another version is refused), immutable dump version/time, source deliveries, model name(s), pinned model revision and vector dimension (1024). Exchange versions are not Alembic revisions.
 
 Export/import run through knowledge repositories, never `pg_dump` as the distribution format. Export excludes missing/revoked classifications, withdrawn deliveries, licensed collections, commercially exploited catalogs and nonexportable content. Personal reviewer names become `normly maintainers`. User tables, rate counters, build review queues and import markers are not exchange tables.
 

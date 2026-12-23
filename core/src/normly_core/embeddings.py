@@ -62,6 +62,12 @@ class EmbeddingModel:
         if self._model.get_sentence_embedding_dimension() != MODEL_DIMENSION:
             raise ValueError("prepared local model dimension is incompatible")
 
+    def count_tokens(self, text: str) -> int:
+        """Tokens `text` takes in the model, without its start and end marker."""
+        return len(
+            self._model.tokenizer(text, add_special_tokens=False, verbose=False)["input_ids"]
+        )
+
     def embed(self, text: str) -> list[float]:
         # e5 models are trained with an instruction prefix; "passage: " is the
         # documented convention for indexing content (as opposed to "query: " for

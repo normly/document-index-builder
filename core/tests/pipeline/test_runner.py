@@ -117,6 +117,27 @@ def test_run_adapter_segments_and_embeds_full_text_records(db_session):
     assert summary.embeddings_created == 2
 
 
+def test_run_adapter_gives_a_long_section_one_vector_per_passage(db_session):
+    source = _make_source(db_session)
+    section = RawSection.from_blocks(
+        sequence_number=1, heading="§ 1 Probe",
+        blocks=[f"({n}) " + "Dieser erfundene Satz beschreibt nichts. " * 25 for n in (1, 2, 3)],
+    )
+    record = RawRecord(
+        source_id=source.id, content_hash="sha256:runner-long", raw_designation="DGUV Vorschrift 3",
+        raw_issuer="DGUV", raw_title="Titel", full_text=section.text,
+    )
+
+    summary = run_adapter(_FakeAdapter(source.id, [record], {"DGUV Vorschrift 3": [section]}), db_session)
+
+    assert summary.segments_created == 1
+    segment = db_session.query(SegmentORM).one()
+    rows = db_session.query(EmbeddingORM).order_by(EmbeddingORM.passage_number).all()
+    assert len(rows) == summary.embeddings_created == 3
+    assert [row.passage_number for row in rows] == [1, 2, 3]
+    assert "".join(segment.text[row.text_start : row.text_end] for row in rows) == segment.text
+
+
 def test_run_adapter_counts_only_what_it_actually_created(db_session):
     """
     A deduped write is not a creation. Two sections sharing a sequence number

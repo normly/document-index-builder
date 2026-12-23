@@ -10,7 +10,7 @@ from normly_core.exchange.manifest import EXCHANGE_SCHEMA_VERSION
 from normly_core.graph.postgres.exchange import PostgresKnowledgeExchangeRepository
 from normly_core.graph.postgres.orm import KnowledgeBuildORM
 
-SCHEMA_REVISION = "0002_build_identity"
+SCHEMA_REVISION = "0003_embedding_passages"
 
 
 class PostgresLifecycleRepository:

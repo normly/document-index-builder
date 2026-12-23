@@ -14,7 +14,7 @@ The `dguv` adapter reads its directory and all subdirectories. It takes PDFs who
 
 `ingest dguv` takes the same value as `--permission-reference`. The reference is recorded as the contract reference of a separate category C source. It is a statement by the operator; the code cannot check that the consent exists or what it covers. These works are stored, indexed and citable in the builder's own database, but **no release contains them**, because releases carry only freely exportable content.
 
-One file must hold one work. A PDF that binds a Vorschrift together with a protected Regel is refused as a whole, with or without a permission; split it first. Durchführungsanweisungen get a designation of their own (`DGUV Vorschrift 3 DA`) and go to review, because their legal status is not established here.
+One file must hold one work. A PDF that binds a Vorschrift together with a protected Regel is refused as a whole, with or without a permission; split it first. DGUV Regel 100-002 exists in versions of individual carriers, whose imprint still names the DGUV; the adapter takes the issuer from the preface. Two files with the same issuer, designation and edition but different text are not merged: the second goes to review. Durchführungsanweisungen get a designation of their own (`DGUV Vorschrift 3 DA`) and go to review, because their legal status is not established here.
 
 Name files so that the kind is visible, for example `dguv_vorschrift_2_bgw.pdf` or `DGUV_Information_215-520_Titel.pdf`. Without a permission, a file whose name shows a protected kind is refused before it is opened. A file name narrows the designation found in the text and never replaces it.
 

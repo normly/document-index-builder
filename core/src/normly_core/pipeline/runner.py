@@ -23,6 +23,7 @@ from normly_core.graph.postgres.repositories import (
 from normly_core.pipeline import document_embedding, identity, references, work_assignment
 from normly_core.pipeline.domain import RawRecord, SourceAdapter
 from normly_core.pipeline.embeddings import MODEL_NAME, EmbeddingModel
+from normly_core.pipeline.passages import split_section
 
 
 @dataclass
@@ -213,6 +214,11 @@ def run_adapter(adapter: SourceAdapter, session: Session) -> RunSummary:
         )
 
         if record.full_text is not None and rule.may_index_fulltext:
+            # Names the source in each passage. The issuer is left out where
+            # the designation already starts with it.
+            origin = record.raw_designation
+            if record.raw_issuer and not origin.startswith(record.raw_issuer):
+                origin = f"{origin} ({record.raw_issuer})"
             for section in adapter.extract_structure(record):
                 segment, segment_created = segment_repo.add_segment(
                     document_id=document.id,
@@ -227,15 +233,26 @@ def run_adapter(adapter: SourceAdapter, session: Session) -> RunSummary:
 
                 if embedding_model is None:
                     embedding_model = EmbeddingModel()
-                vector = embedding_model.embed(segment.text)
-                _, embedding_created = embedding_repo.add_embedding(
-                    segment_id=segment.id,
-                    delivery_id=delivery.id,
-                    model_name=MODEL_NAME,
-                    vector=vector,
-                )
-                if embedding_created:
-                    delta.embeddings_created += 1
+                for number, passage in enumerate(
+                    split_section(
+                        segment.text,
+                        context=(origin, segment.heading or ""),
+                        block_starts=section.block_starts,
+                        count_tokens=embedding_model.count_tokens,
+                    ),
+                    start=1,
+                ):
+                    _, embedding_created = embedding_repo.add_embedding(
+                        segment_id=segment.id,
+                        delivery_id=delivery.id,
+                        model_name=MODEL_NAME,
+                        vector=embedding_model.embed(passage.embedding_text),
+                        passage_number=number,
+                        text_start=passage.start,
+                        text_end=passage.end,
+                    )
+                    if embedding_created:
+                        delta.embeddings_created += 1
 
         return delta
 

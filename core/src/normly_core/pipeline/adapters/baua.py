@@ -227,15 +227,11 @@ class BauaAdapter:
         current_body: list[str] = []
 
         def _append_section(heading: str | None, body: list[str]) -> None:
-            text = " ".join(line.strip() for line in body if line.strip())
-            if text or heading is not None:
-                sections.append(
-                    RawSection(
-                        sequence_number=len(sections) + 1,
-                        heading=heading,
-                        text=text,
-                    )
-                )
+            section = RawSection.from_blocks(
+                sequence_number=len(sections) + 1, heading=heading, blocks=body
+            )
+            if section.text or heading is not None:
+                sections.append(section)
 
         lines = record.full_text.splitlines()
         previous_was_separator = True

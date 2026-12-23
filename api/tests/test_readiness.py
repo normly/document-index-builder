@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 
 from normly_core.graph.domain import ImportRecord
 from normly_core.graph.postgres.exchange import PostgresKnowledgeExchangeRepository
+from normly_core.exchange.manifest import EXCHANGE_SCHEMA_VERSION
 from normly_core.exchange.tables import KNOWLEDGE_TABLES
 
 
@@ -13,7 +14,7 @@ def test_readiness_requires_a_compatible_imported_release(client, db_session, mo
     monkeypatch.setenv("NORMLY_EMBEDDING_MODEL_REVISION", revision)
     PostgresKnowledgeExchangeRepository(db_session).replace_knowledge_base(
         {name: lambda: iter([]) for name in KNOWLEDGE_TABLES},
-        record=ImportRecord("2026.11.1", 1, revision, datetime.now(timezone.utc)),
+        record=ImportRecord("2026.11.1", EXCHANGE_SCHEMA_VERSION, revision, datetime.now(timezone.utc)),
     )
     response = client.get("/health/ready")
     assert response.status_code == 200
