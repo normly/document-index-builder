@@ -15,7 +15,7 @@ The database and retrieval service have no host-published ports. Attach the trus
 
 Restart never silently replaces a populated volume or follows an updated `latest` alias. Initializers serialize through a PostgreSQL advisory lock. A different selected version on an existing volume is an error requiring an explicit update. A build-owned database is refused. A failed initialization rolls back and can be retried; no compatible import marker means no readiness.
 
-Before an update, verify image/contract/exchange/model compatibility and the release signature. The currently supported combination is API `/v1`, exchange schema 2, e5 revision `3d7cfbdacd47fdda877c5cd8a79fbcc4f2a574f3`, dimension 1024, migrations through `0002_build_identity`.
+Before an update, verify image/contract/exchange/model compatibility and the release signature. The currently supported combination is API `/v1`, exchange schema 2, e5 revision `3d7cfbdacd47fdda877c5cd8a79fbcc4f2a574f3`, dimension 1024, migrations through `0003_embedding_passages`.
 
 Verify without changing the database, then explicitly import through the prepared runtime:
 

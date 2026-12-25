@@ -35,6 +35,6 @@ Initial supported combination:
 
 | Software | HTTP | Exchange | Database head | Query/index model |
 |---|---|---|---|---|
-| 0.1.0 | `/v1` (schema info 1.0.0) | 1 | `0002_build_identity` | multilingual-e5-large, revision `3d7cfbdacd47fdda877c5cd8a79fbcc4f2a574f3`, 1024 dimensions |
+| 0.1.0 | `/v1` (schema info 1.0.0) | 2 | `0003_embedding_passages` | multilingual-e5-large, revision `3d7cfbdacd47fdda877c5cd8a79fbcc4f2a574f3`, 1024 dimensions |
 
 `core/src/normly_core/model_artifacts.py` owns model pins; preparation and inspection reports reuse them. A model/strategy experiment uses isolated build storage and a compatible runtime, not an arbitrary model-ID change in a running instance. Runtime readiness and import checks enforce the supported combination. Follow the separately approved `web_app` cutover plan before deleting its old knowledge code or changing user-data references.
