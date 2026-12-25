@@ -1451,6 +1451,7 @@ class PostgresSegmentRepository(SegmentRepository):
 
     def find_similar_passages_for_jurisdiction(
         self, query_vector: list[float], jurisdiction: str, model_name: str, limit: int = 5,
+        *, citable_only: bool = False, max_distance: float = _CHAT_SEGMENT_MAX_COSINE_DISTANCE,
     ) -> list[SegmentMatch]:
         # Same read gate as list_segments_for_jurisdiction (may_process AND
         # may_index_fulltext AND not revoked) -- similarity search is a
@@ -1478,11 +1479,14 @@ class PostgresSegmentRepository(SegmentRepository):
                 RightsClassificationORM.may_index_fulltext.is_(True),
                 RightsClassificationORM.revoked_at.is_(None),
                 EmbeddingORM.model_name == model_name,
-                distance <= _CHAT_SEGMENT_MAX_COSINE_DISTANCE,
+                distance <= max_distance,
             )
         )
+        if citable_only:
+            nearest = nearest.where(RightsClassificationORM.may_cite_passages.is_(True))
         # A window of the nearest vectors, which the HNSW index can serve, is
-        # enough unless a few segments fill it with their passages. Then only
+        # enough unless a few segments fill it with their passages, or the
+        # index offers only vectors the conditions above rule out. Then only
         # ranking every segment by its best passage finds the others.
         window = self._session.execute(
             nearest.order_by(distance).limit(limit * _PASSAGES_PER_SEGMENT)
@@ -1490,7 +1494,7 @@ class PostgresSegmentRepository(SegmentRepository):
         best: dict[uuid.UUID, Any] = {}
         for row in window:
             best.setdefault(row.segment_id, row)
-        if len(best) < limit and window:
+        if len(best) < limit:
             passages = nearest.add_columns(
                 func.row_number()
                 .over(partition_by=EmbeddingORM.segment_id, order_by=distance)

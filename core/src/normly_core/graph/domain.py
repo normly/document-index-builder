@@ -557,11 +557,13 @@ class SegmentRepository(Protocol):
 
     def find_similar_passages_for_jurisdiction(
         self, query_vector: list[float], jurisdiction: str, model_name: str, limit: int = 5,
+        *, citable_only: bool = False, max_distance: float = ...,
     ) -> list["SegmentMatch"]:
         """
         Like `find_similar_segments_for_jurisdiction`, with each segment's best
         passage. A long segment has one vector per passage; its closest one
-        decides its rank.
+        decides its rank. `citable_only` leaves out text that may be searched
+        but not shown to a reader.
         """
         ...
 

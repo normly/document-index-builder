@@ -41,3 +41,11 @@ The embedding model reads 512 tokens and drops the rest, so the end of a long se
 The exchange schema version rises to 2, because a consumer that expects one embedding per segment would misread such a release. Releases of version 1 are refused, so knowledge has to be built and released again.
 
 Rejected: smaller segments (a citation would point to a fragment, and all segment references would change), a fixed window with overlap (cuts through rules and table rows), averaging the passage vectors (blurs exactly the detail that was lost), and a model with a longer input (changes the model for every consumer and still blurs long sections).
+
+## DI-005 — Passage search over HTTP
+
+Status: accepted by the user's implementation request (2026-12-25).
+
+`GET /v1/passages/search` offers the similarity search over segments to `web_app`, whose chat otherwise needs direct access to the knowledge database. It returns whole segments with the matching part marked, only where the text may be cited, and a similarity per result. The similarity threshold has a measured default and can be set per request, because no value separates related from unrelated questions cleanly.
+
+Rejected: passages as results of `/v1/documents/search` (it groups editions by work and has another response shape), returning only the matching part (the segment is the unit that is cited), and a fixed threshold (too high for English questions or useless for German ones).

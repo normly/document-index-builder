@@ -28,6 +28,7 @@ def test_openapi_schema_documents_every_v1_endpoint(client):
         "/v1/documents/{document_id}/validity",
         "/v1/documents/{document_id}/work",
         "/v1/export",
+        "/v1/passages/search",
     }
     assert schema["info"]["license"]["name"] == "AGPL-3.0-or-later"
 

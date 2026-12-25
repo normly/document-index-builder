@@ -29,6 +29,29 @@ class SegmentResponse(BaseModel):
 
 
 
+class PassageMatchResponse(BaseModel):
+    """Where in the segment text the match lies: `text[start:end]`."""
+
+    start: int
+    end: int
+
+
+class PassageSearchResultResponse(BaseModel):
+    document_id: uuid.UUID
+    segment_id: uuid.UUID
+    issuer: str
+    designation: str
+    edition: str
+    heading: str | None
+    text: str
+    match: PassageMatchResponse
+    similarity: float
+
+
+class PassageSearchResponse(BaseModel):
+    results: list[PassageSearchResultResponse]
+
+
 class SourceResponse(BaseModel):
     publisher: str
     retrieval_path: str

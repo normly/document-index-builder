@@ -160,3 +160,12 @@ Same environment, real Docling and e5 weights. 15 Vorschriften with 342 segments
 - Full suite: **651 passed, 7 skipped, 1 failed**. The failing readiness test named exchange version 1; after correcting it and simplifying one query, the API readiness and graph suites passed (**163 passed**). The full suite was not repeated.
 - Both images rebuilt; image boundaries **3 passed**; `tests/container_smoke.py` passed.
 - **Not checked:** DGUV Regel 100-002. Its carrier detection was tested with invented text only, because no permission for the protected Regeln is on record.
+
+## Passage search endpoint — 2026-12-25
+
+Same environment, real Docling and e5 weights, 15 ingested Vorschriften with 878 embeddings.
+
+- Full suite: **667 passed, 7 skipped**. The API matches the reviewed contract.
+- 30 questions through `GET /v1/passages/search`: right segment first in **87 %**, among the first five in **100 %**, the same as the repository search. Median response 0.22 s on CPU, in process.
+- Similarity of the best passage: 54 German questions on the subject 0.80–0.91, 12 English ones 0.78–0.82, 32 unrelated questions 0.72–0.83. No value separates them; the default of 0.78 keeps all of the former and removes 12 of the 32. The abbreviation "Sibe" alone scored 0.77 and finds nothing. All questions were written by the author of the change.
+- Both images rebuilt; image boundaries **3 passed**; `tests/container_smoke.py` passed, now including a passage search in the consumer container.

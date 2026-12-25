@@ -213,6 +213,7 @@ The runtime-flow diagram shows three choices that can be combined:
 | `GET /v1/documents` | Look up a document by `issuer`, `designation` and `jurisdiction`. |
 | `GET /v1/documents/{document_id}` | Document details, scoped by jurisdiction. |
 | `GET /v1/documents/{document_id}/edges`, `/work`, `/validity`, `/rights`, `/segments` | Relations, work structure, validity, rights and permitted segments. |
+| `GET /v1/passages/search` | Sections closest in meaning to a question, with the place of the match; requires `jurisdiction` and `q`, with optional `limit` and `min_similarity`. |
 | `GET /v1/export` | Rights-gated free graph export, **not** the signed-release download. |
 | `GET /openapi.json`, `/docs`, `/redoc` | Running service schema and interactive/reference documentation. |
 

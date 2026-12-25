@@ -227,8 +227,12 @@ threading.Thread(target=server.serve_forever,daemon=True).start()
     assert len(hits["results"]) == 1
     document_id = hits["results"][0]["best_match"]["id"]
     assert len(query(f"/v1/documents/{document_id}/segments?jurisdiction=DE")) == 3
+    # The threshold is not under test here; the text is synthetic.
+    passages = query("/v1/passages/search?jurisdiction=DE&q=Zweck&min_similarity=0")["results"]
+    assert {hit["document_id"] for hit in passages} == {document_id}
+    assert len(passages) == len({hit["segment_id"] for hit in passages}) == 3
     print(
-        "PASS: fresh populated consumer, ready API, document search and three parsed segments",
+        "PASS: fresh populated consumer, ready API, document and passage search, three parsed segments",
         flush=True,
     )
     importer = (
