@@ -24,8 +24,10 @@ from normly_core.graph.postgres.repositories import PostgresDocumentRepository
 from normly_core.migrate import upgrade_to_head
 from normly_core.pipeline.build_config import BuildConfig
 from normly_core.pipeline.cli import build_adapter
+from normly_core.pipeline.diagnostics import BuildRefused
 from normly_core.pipeline.docling_extraction import strict_extraction
 from normly_core.pipeline.docling_config import use_pdf_config
+from normly_core.pipeline.domain import SourceAdapter
 from normly_core.pipeline.runner import run_adapter
 from normly_core.pipeline.sources import SOURCE_REGISTRY
 from normly_core.pipeline.implementation import implementation_identity
@@ -42,6 +44,28 @@ def input_hashes(config: BuildConfig) -> dict[str, str]:
                     hashlib.sha256(path.read_bytes()).hexdigest()
                 )
     return hashes
+
+
+def refuse_unrecognised_inputs(
+    config: BuildConfig, adapters: list[SourceAdapter]
+) -> None:
+    """Stop before hours of extraction if a file would be left out unnoticed."""
+    inputs = {
+        path
+        for source in config.sources
+        for path in source.directory.rglob("*")
+        if path.is_file()
+    }
+    if not inputs:
+        return
+    # Sources may share a directory, so one adapter that reads a file is enough.
+    recognised = {path for adapter in adapters for path in adapter.source_files()}
+    unrecognised = sorted(str(path) for path in inputs - recognised)
+    if unrecognised:
+        raise BuildRefused(
+            "no configured adapter reads these inputs, rename or remove them: "
+            + ", ".join(unrecognised)
+        )
 
 
 def run_build(
@@ -77,22 +101,26 @@ def run_build(
             ).encode()
         ).hexdigest()
         upgrade_to_head(database_url, core_dir)
-        engine = create_engine(database_url)
+        engine = create_engine(database_url, hide_parameters=True)
         with tempfile.TemporaryDirectory(prefix=".build-", dir=output_dir) as scratch:
             with Session(engine) as session, session.begin():
                 builds = PostgresBuildRepository(session)
                 builds.claim(config.build_id, fingerprint)
                 with strict_extraction(), use_pdf_config(config.docling):
-                    for source in config.sources:
-                        adapter = build_adapter(
+                    adapters = [
+                        build_adapter(
                             source.adapter, directory=source.directory, session=session
                         )
+                        for source in config.sources
+                    ]
+                    refuse_unrecognised_inputs(config, adapters)
+                    for adapter in adapters:
                         summary = run_adapter(adapter, session)
                         if (
                             summary.records_failed
                             or summary.records_enqueued_for_review
                         ):
-                            raise ValueError(
+                            raise BuildRefused(
                                 "partial or failed ingestion cannot produce a release"
                             )
                 if input_hashes(config) != hashes:

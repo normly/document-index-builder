@@ -35,7 +35,7 @@ def initialize_knowledge_base(
     ):
         raise ValueError("production requires an immutable knowledge version")
     public_key = public_key_file.read_bytes()
-    engine = create_engine(database_url)
+    engine = create_engine(database_url, hide_parameters=True)
     try:
         with Session(engine) as session, session.begin():
             lifecycle = PostgresLifecycleRepository(session)

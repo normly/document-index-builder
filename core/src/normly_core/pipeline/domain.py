@@ -6,6 +6,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Iterable, Protocol
 
 from normly_core.graph.domain import EdgeType
@@ -69,6 +70,15 @@ class IdentityResolution:
 
 class SourceAdapter(Protocol):
     source_id: uuid.UUID
+
+    def source_files(self) -> list[Path]:
+        """
+        Return the files `fetch` will read.
+
+        A release build refuses an input no adapter names here: `fetch` passes
+        over a file it does not recognise, and the release would lack it.
+        """
+        ...
 
     def fetch(self) -> Iterable[RawRecord]: ...
     def extract_structure(self, record: RawRecord) -> list[RawSection]: ...

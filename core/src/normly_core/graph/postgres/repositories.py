@@ -17,6 +17,8 @@ from sqlalchemy.orm import Session, aliased
 
 from normly_core.graph.domain import ContradictoryWorkMergeError, DeliveryRepository, Delivery, DocumentEmbeddingRepository, Document, DocumentDesignation, DocumentEmbedding, DocumentRepository, DocumentTitle, EdgeRepository, Edge, EdgeType, Embedding, EmbeddingRepository, IdentityResolutionCase, IdentityResolutionCaseType, IdentityResolutionStatus, IdentityResolutionRepository, LegalBasisCategory, Layer, RateLimitRepository, RightsClassification, RightsRepository, Segment, SegmentRepository, Source, SourceRepository, TdmOptOutResult, WithdrawnDeliveryError, Work, WorkRepository, WorkCreatedVia, WorkSearchHit, WorkStatus, WorkStructure, WorkStructureEntry
 
+from normly_core.graph.stable_ids import first_free_id, stable_id
+
 from normly_core.graph.postgres.orm import DeliveryORM, DocumentORM, DocumentDesignationORM, DocumentEmbeddingORM, DocumentTitleORM, EdgeORM, EmbeddingORM, IdentityResolutionCaseORM, RateLimitBucketORM, RightsClassificationORM, SegmentORM, SourceORM, WorkORM
 
 _SEMANTIC_CANDIDATE_POOL = 200
@@ -28,6 +30,9 @@ _TIER1_CANDIDATE_POOL = 10_000
 _WORK_STRUCTURE_EDGE_TYPES = (EdgeType.REPLACES, EdgeType.WITHDRAWN_BY, EdgeType.ADOPTED_FROM)
 
 _EDITION_CHAIN_EDGE_TYPES = (EdgeType.REPLACES, EdgeType.WITHDRAWN_BY)
+
+def _is_taken(session: Session, orm_class: type):
+    return lambda candidate: session.get(orm_class, candidate) is not None
 
 def _escape_like(term: str) -> str:
     """
@@ -87,7 +92,12 @@ class PostgresSourceRepository(SourceRepository):
         tdm_opt_out_result: TdmOptOutResult | None = None,
     ) -> Source:
         orm = SourceORM(
-            id=uuid.uuid4(),
+            # Without the retrieval path: a moved web page must not give every
+            # delivery and segment of the source a new id.
+            id=first_free_id(
+                _is_taken(self._session, SourceORM),
+                "source", publisher, legal_basis_category.value, jurisdiction,
+            ),
             publisher=publisher,
             retrieval_path=retrieval_path,
             legal_basis_category=legal_basis_category,
@@ -151,7 +161,7 @@ class PostgresDeliveryRepository(DeliveryRepository):
             return _delivery_to_domain(existing)
 
         orm = DeliveryORM(
-            id=uuid.uuid4(),
+            id=stable_id("delivery", source_id, content_hash),
             source_id=source_id,
             content_hash=content_hash,
             ingested_at=ingested_at,
@@ -296,12 +306,16 @@ class PostgresDocumentRepository(DocumentRepository):
     ) -> Document:
         _require_active_delivery(self._session, delivery_id)
         if work_id is None:
-            work = WorkORM(id=uuid.uuid4(), status=WorkStatus.ACTIVE, created_via=WorkCreatedVia.AUTO_MATCHED)
+            work = WorkORM(id=self._new_work_id(origin_issuer, origin_number, edition, part, delivery_id), status=WorkStatus.ACTIVE, created_via=WorkCreatedVia.AUTO_MATCHED)
             self._session.add(work)
             self._session.flush()
             work_id = work.id
         orm = DocumentORM(
-            id=uuid.uuid4(),
+            id=first_free_id(
+                _is_taken(self._session, DocumentORM),
+                "document", origin_issuer, origin_number, edition, part,
+                distinguished_by=(delivery_id,),
+            ),
             origin_issuer=origin_issuer,
             origin_number=origin_number,
             edition=edition,
@@ -313,6 +327,16 @@ class PostgresDocumentRepository(DocumentRepository):
         self._session.flush()
         self._session.refresh(orm)
         return _document_to_domain(orm)
+
+    def _new_work_id(
+        self, issuer: str, number: str, edition: str, part: str | None, delivery_id: uuid.UUID
+    ) -> uuid.UUID:
+        # Without the edition: the work keeps its id when the edition it was
+        # first created for leaves the corpus.
+        return first_free_id(
+            _is_taken(self._session, WorkORM), "work", issuer, number,
+            distinguished_by=(edition, part, delivery_id),
+        )
 
     def get_document_unchecked(self, document_id: uuid.UUID) -> Document | None:
         orm = self._session.get(DocumentORM, document_id)
@@ -949,7 +973,11 @@ class PostgresEdgeRepository(EdgeRepository):
             return _edge_to_domain(existing)
 
         orm = EdgeORM(
-            id=uuid.uuid4(),
+            # Taken only by a revoked edge between the same documents.
+            id=first_free_id(
+                _is_taken(self._session, EdgeORM),
+                "edge", from_document_id, to_document_id, edge_type.value, jurisdiction,
+            ),
             from_document_id=from_document_id,
             to_document_id=to_document_id,
             edge_type=edge_type,
@@ -1334,7 +1362,10 @@ class PostgresSegmentRepository(SegmentRepository):
             return _segment_to_domain(existing), False
 
         orm = SegmentORM(
-            id=uuid.uuid4(),
+            # The text is part of the key, so a citation never points at a text
+            # other than the one cited. So is the position: an import updates
+            # rows one by one and may not move an id to a position still in use.
+            id=stable_id("segment", document_id, delivery_id, sequence_number, heading, text),
             document_id=document_id,
             delivery_id=delivery_id,
             sequence_number=sequence_number,
