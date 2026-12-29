@@ -9,6 +9,12 @@ pull requests. CI runs on pull requests; follow `REVIEW.md` and summarize checks
 in the PR. Use Conventional Commit messages and DCO sign-off (`git commit -s`)
 with your configured human identity.
 
+Branches: open pull requests against `develop`, which always holds the next
+state and carries no version number. `main` holds released software. Versions
+exist only as tags on `main`; see [releasing](docs/guide/releasing.md). Create a
+`release/vX` branch only when an older major version still needs fixes. The
+former name of `develop` was `develop/v1`; Git cannot hold both names at once.
+
 Python is managed with uv. Each package owns tests; use prepared model artifacts for offline integration checks. Follow the [verification guide](docs/guide/verification.md), run the checks required by `REVIEW.md`, record commands and outcomes in the applicable verification record, and report unavailable checks honestly. Never substitute mocked SQLite tests for PostgreSQL/vector/transaction coverage.
 
 ```sh
