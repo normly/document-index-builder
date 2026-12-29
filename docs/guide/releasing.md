@@ -27,6 +27,31 @@ cosign verify \
 
 Do not use an unverified registry tag as a production trust anchor. The implemented workflow has not been published or executed merely by adding it to this branch; actual registry permissions, release signatures and release assets require an authorized run.
 
+### Releasing a version
+
+1. Set the same version in `core/pyproject.toml` and `api/pyproject.toml`, run
+   `uv lock`, update the table below, and merge this into `develop`.
+2. Open a pull request from `develop` to `main` and merge it with a **merge
+   commit**. A squash would separate the histories of the two branches.
+3. Wait until the `Images` run on `main` is green. It publishes the `edge`
+   images and proves that building, pushing and signing work.
+4. Tag that merge commit. The tag starts a second `Images` run, which publishes
+   `X.Y.Z`, `X.Y` and `latest`, signs both images and creates the GitHub release
+   with `openapi.yaml`:
+
+   ```sh
+   git fetch --prune origin
+   git tag -a vX.Y.Z origin/main -m "vX.Y.Z"
+   git push origin vX.Y.Z
+   ```
+
+5. After the first publication only: GitHub creates packages as private. An
+   owner sets `builder` and `retrieval` to public in the package settings. This
+   cannot be reversed.
+
+Never move or reuse a published tag. Consumers verify images against it; fix a
+faulty release with a new version.
+
 ## Knowledge releases and compatibility
 
 Actual knowledge remains separately signed and calendar-versioned in STACKIT Object Storage. Software CI does not publish it. A knowledge release is promotable only after rights/export review, immutable-version checks, signature/part verification, recorded builder identity and retrieval acceptance. Unsigned `build-provenance.json` is informational, never a trust anchor.
