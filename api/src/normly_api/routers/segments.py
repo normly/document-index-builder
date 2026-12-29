@@ -15,6 +15,7 @@ from normly_core.graph.postgres.repositories import (
 
 from normly_api.dependencies import get_session
 from normly_api.errors import NOT_FOUND_RESPONSE
+from normly_api.parameters import JurisdictionCode
 from normly_api.schemas import SegmentResponse
 
 segments_router = APIRouter(prefix="/v1/documents", tags=["segments"])
@@ -26,7 +27,7 @@ segments_router = APIRouter(prefix="/v1/documents", tags=["segments"])
     responses=NOT_FOUND_RESPONSE,
 )
 def list_segments(
-    document_id: uuid.UUID, jurisdiction: str,
+    document_id: uuid.UUID, jurisdiction: JurisdictionCode,
     session: Session = Depends(get_session),
 ) -> list[SegmentResponse]:
     # Same non-disclosure as GET /v1/documents/{id}: a document that is not

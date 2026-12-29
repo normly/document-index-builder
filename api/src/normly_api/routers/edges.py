@@ -16,6 +16,7 @@ from normly_core.graph.postgres.repositories import (
 
 from normly_api.dependencies import get_session
 from normly_api.errors import NOT_FOUND_RESPONSE
+from normly_api.parameters import JurisdictionCode
 from normly_api.schemas import EdgeResponse
 
 edges_router = APIRouter(prefix="/v1/documents", tags=["edges"])
@@ -31,7 +32,7 @@ def list_edges(
     # 400 through the validation handler, instead of silently returning an
     # empty list that reads like "this document has no such edges". EdgeType
     # is a str-Enum, so the comparison against e.edge_type.value still holds.
-    document_id: uuid.UUID, jurisdiction: str, edge_type: EdgeType | None = None,
+    document_id: uuid.UUID, jurisdiction: JurisdictionCode, edge_type: EdgeType | None = None,
     session: Session = Depends(get_session),
 ) -> list[EdgeResponse]:
     # list_edges_for_jurisdiction alone cannot distinguish "no such document" from

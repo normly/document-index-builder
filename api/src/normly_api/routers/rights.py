@@ -15,6 +15,7 @@ from normly_core.graph.postgres.repositories import (
 
 from normly_api.dependencies import get_session
 from normly_api.errors import NOT_FOUND_RESPONSE
+from normly_api.parameters import JurisdictionCode
 from normly_api.schemas import RightsClassificationResponse
 
 rights_router = APIRouter(prefix="/v1/documents", tags=["rights"])
@@ -25,7 +26,7 @@ rights_router = APIRouter(prefix="/v1/documents", tags=["rights"])
     responses=NOT_FOUND_RESPONSE,
 )
 def get_rights(
-    document_id: uuid.UUID, jurisdiction: str, session: Session = Depends(get_session),
+    document_id: uuid.UUID, jurisdiction: JurisdictionCode, session: Session = Depends(get_session),
 ) -> RightsClassificationResponse:
     # Same gate as GET .../validity: a document not visible in this
     # jurisdiction must 404, not silently confirm or deny anything about it.

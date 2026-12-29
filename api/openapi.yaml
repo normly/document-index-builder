@@ -59,6 +59,7 @@
             "required": true,
             "schema": {
               "type": "string",
+              "pattern": "^[A-Z]{2}$",
               "title": "Jurisdiction"
             }
           },
@@ -69,7 +70,8 @@
             "schema": {
               "anyOf": [
                 {
-                  "type": "string"
+                  "type": "string",
+                  "maxLength": 200
                 },
                 {
                   "type": "null"
@@ -85,7 +87,8 @@
             "schema": {
               "anyOf": [
                 {
-                  "type": "string"
+                  "type": "string",
+                  "maxLength": 200
                 },
                 {
                   "type": "null"
@@ -186,6 +189,7 @@
             "required": true,
             "schema": {
               "type": "string",
+              "maxLength": 200,
               "title": "Issuer"
             }
           },
@@ -195,6 +199,7 @@
             "required": true,
             "schema": {
               "type": "string",
+              "maxLength": 200,
               "title": "Designation"
             }
           },
@@ -204,6 +209,7 @@
             "required": true,
             "schema": {
               "type": "string",
+              "pattern": "^[A-Z]{2}$",
               "title": "Jurisdiction"
             }
           }
@@ -296,6 +302,7 @@
             "required": true,
             "schema": {
               "type": "string",
+              "pattern": "^[A-Z]{2}$",
               "title": "Jurisdiction"
             }
           }
@@ -388,6 +395,7 @@
             "required": true,
             "schema": {
               "type": "string",
+              "pattern": "^[A-Z]{2}$",
               "title": "Jurisdiction"
             }
           },
@@ -500,6 +508,7 @@
             "required": true,
             "schema": {
               "type": "string",
+              "pattern": "^[A-Z]{2}$",
               "title": "Jurisdiction"
             }
           }
@@ -592,6 +601,7 @@
             "required": true,
             "schema": {
               "type": "string",
+              "pattern": "^[A-Z]{2}$",
               "title": "Jurisdiction"
             }
           }
@@ -684,6 +694,7 @@
             "required": true,
             "schema": {
               "type": "string",
+              "pattern": "^[A-Z]{2}$",
               "title": "Jurisdiction"
             }
           }
@@ -770,6 +781,7 @@
             "required": true,
             "schema": {
               "type": "string",
+              "pattern": "^[A-Z]{2}$",
               "title": "Jurisdiction"
             }
           },
@@ -862,6 +874,7 @@
             "required": true,
             "schema": {
               "type": "string",
+              "pattern": "^[A-Z]{2}$",
               "title": "Jurisdiction"
             }
           }
