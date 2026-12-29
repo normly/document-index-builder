@@ -38,7 +38,7 @@ intentionally contains no executable command examples.
 |---|---|---|
 | Build or rebuild the Builder or Retrieval image | [building-document-index-images](.agents/skills/building-document-index-images/SKILL.md) | [Independent software releases](docs/guide/releasing.md) |
 | Inspect one PDF or tune extraction | [inspecting-document-index-pdfs](.agents/skills/inspecting-document-index-pdfs/SKILL.md) | [Inspecting PDFs](docs/guide/inspecting-pdfs.md) |
-| Build a signed knowledge release | [building-document-index-releases](.agents/skills/building-document-index-releases/SKILL.md) | [Building knowledge](docs/guide/building-knowledge.md), [signed releases](docs/guide/knowledge-releases.md) |
+| Build a signed knowledge release | [building-document-index-releases](.agents/skills/building-document-index-releases/SKILL.md) | [Building knowledge](docs/guide/building-knowledge.md), [on STACKIT](docs/guide/stackit-build.md), [signed releases](docs/guide/knowledge-releases.md) |
 | Run retrieval, import/update knowledge or check readiness | [running-document-index-retrieval](.agents/skills/running-document-index-retrieval/SKILL.md) | [Self-hosting](docs/guide/self-hosting.md), [retrieval API](docs/guide/retrieval-api.md) |
 | Verify adapters or perform local real-PDF acceptance | — | [Verification guide](docs/guide/verification.md) |
 

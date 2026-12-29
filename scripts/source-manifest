@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 normly contributors
+"""Manage the list of source files a knowledge build may use.
+
+The files live in private object storage under their SHA-256. The manifest, a
+TOML file in a private Git repository, says what each of them is, where it
+comes from and on which right it is used. It holds no source text.
+
+  source-manifest check  MANIFEST
+  source-manifest add    MANIFEST FILE --name NAME --adapter ADAPTER ...
+  source-manifest upload MANIFEST DIRECTORY REMOTE
+  source-manifest fetch  MANIFEST REMOTE OUTPUT --version VERSION
+
+REMOTE is an rclone path such as `stackit:normly-sources`. Needs Python 3.11,
+and rclone for upload and fetch, but no installed package.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tomllib
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+
+FORMAT = 1
+#: Where a file lies in the bucket. Change it here if the layout changes.
+OBJECT_PREFIX = "sha256"
+ADAPTERS = ("baua", "dguv", "eur-lex")
+#: `official-work` texts may be passed on freely (§ 5 UrhG). `licensed` files
+#: are stored and tracked, but a build does not fetch them yet, because a
+#: release holds freely exportable texts only.
+RIGHTS = ("official-work", "licensed")
+BUILDABLE = ("official-work",)
+#: Must match what the builder supports, see builds/example.json.
+BUILD_DEFAULTS = Path(__file__).resolve().parents[1] / "builds/example.json"
+
+_REQUIRED = {"file", "adapter", "sha256", "origin", "retrieved", "rights", "rights_reference"}
+_OPTIONAL = {"valid_until", "note"}
+
+
+class ManifestError(Exception):
+    """The manifest or a file it lists is not usable."""
+
+
+@dataclass(frozen=True)
+class Entry:
+    file: str
+    adapter: str
+    sha256: str
+    origin: str
+    retrieved: date
+    rights: str
+    rights_reference: str
+    valid_until: date | None = None
+    note: str | None = None
+
+    @property
+    def object_name(self) -> str:
+        return f"{self.sha256}.pdf"
+
+
+def _problems(raw: dict, today: date) -> list[str]:
+    """Return what is wrong with one entry."""
+    missing, unknown = _REQUIRED - set(raw), set(raw) - _REQUIRED - _OPTIONAL
+    if missing or unknown:
+        return [
+            *(f"{key} is missing" for key in sorted(missing)),
+            *(f"{key} is unknown" for key in sorted(unknown)),
+        ]
+    problems = []
+    dates = {"retrieved", "valid_until"} & set(raw)
+    for key in sorted(set(raw) - dates):
+        if not isinstance(raw[key], str) or not raw[key].strip():
+            problems.append(f"{key} must be a text that is not empty")
+    for key in sorted(dates):
+        # A TOML date with a time is a datetime, which is a date as well.
+        if type(raw[key]) is not date:
+            problems.append(f"{key} must be a date such as 2026-12-29")
+    if problems:
+        return problems
+    if raw["adapter"] not in ADAPTERS:
+        problems.append(f"adapter must be one of {', '.join(ADAPTERS)}")
+    prefix = raw["adapter"].replace("-", "_") + "_"
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*\.pdf", raw["file"]):
+        problems.append("file must be a lower-case name such as baua_trgs_900.pdf")
+    elif not raw["file"].startswith(prefix):
+        problems.append(f"file must start with {prefix}, or the adapter will not read it")
+    if not re.fullmatch(r"[0-9a-f]{64}", raw["sha256"]):
+        problems.append("sha256 must have 64 lower-case hexadecimal digits")
+    if raw["rights"] not in RIGHTS:
+        problems.append(f"rights must be one of {', '.join(RIGHTS)}")
+    if raw["retrieved"] > today:
+        problems.append("retrieved lies in the future")
+    if raw.get("valid_until") and raw["valid_until"] < today:
+        problems.append(
+            f"the right to use it ended on {raw['valid_until']}: remove the entry, "
+            "delete the file and release without it"
+        )
+    return problems
+
+
+def load(path: Path, *, today: date | None = None) -> list[Entry]:
+    """Read a manifest and refuse it as a whole if any entry is wrong."""
+    try:
+        raw = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ManifestError(f"cannot read {path}: {error}") from error
+    if raw.get("format") != FORMAT:
+        raise ManifestError(f"format must be {FORMAT}")
+    sources = raw.get("source", [])
+    if set(raw) - {"format", "source"} or not isinstance(sources, list):
+        raise ManifestError("only `format` and [[source]] entries are allowed")
+    problems, entries = [], []
+    seen: dict[tuple[str, str], int] = {}
+    for number, source in enumerate(sources, start=1):
+        found = _problems(source, today or date.today())
+        if not found:
+            entries.append(Entry(**source))
+            for key in ("file", "sha256"):
+                first = seen.setdefault((key, source[key]), number)
+                if first != number:
+                    found.append(f"{key} is already used by entry {first}")
+        label = source.get("file") if isinstance(source.get("file"), str) else "?"
+        problems += [f"entry {number} ({label}): {problem}" for problem in found]
+    if problems:
+        raise ManifestError("\n".join(problems))
+    return entries
+
+
+def file_sha256(path: Path) -> str:
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def _rclone(*arguments: str) -> None:
+    if subprocess.run(["rclone", *arguments]).returncode:
+        raise ManifestError(f"rclone {arguments[0]} failed, see above")
+
+
+def add(manifest: Path, file: Path, entry: dict) -> None:
+    """Append an entry for `file`; the manifest stays as it was if it is wrong."""
+    before = manifest.read_text(encoding="utf-8") if manifest.exists() else f"format = {FORMAT}\n"
+    entry = {"file": entry["file"], "sha256": file_sha256(file), **entry}
+    lines = ["[[source]]"]
+    for key, value in entry.items():
+        if value is not None:
+            # TOML reads the escapes JSON writes; dates stand without quotes.
+            text = value.isoformat() if isinstance(value, date) else json.dumps(value, ensure_ascii=False)
+            lines.append(f"{key} = {text}")
+    candidate = manifest.with_name(manifest.name + ".new")
+    candidate.write_text(before.rstrip() + "\n\n" + "\n".join(lines) + "\n", encoding="utf-8")
+    try:
+        load(candidate)
+        candidate.replace(manifest)
+    finally:
+        candidate.unlink(missing_ok=True)
+
+
+def upload(manifest: Path, directory: Path, remote: str) -> int:
+    """Upload the listed files found in `directory`, whatever they are called."""
+    wanted = {entry.sha256: entry for entry in load(manifest)}
+    count = 0
+    for path in sorted(directory.rglob("*")):
+        entry = wanted.pop(file_sha256(path), None) if path.is_file() else None
+        if entry is not None:
+            # An object is named by its content, so it is never overwritten.
+            _rclone("copyto", "--immutable", str(path), f"{remote}/{OBJECT_PREFIX}/{entry.object_name}")
+            count += 1
+    for entry in wanted.values():
+        print(f"not in {directory}: {entry.file}", file=sys.stderr)
+    return count
+
+
+def fetch(manifest: Path, remote: str, output: Path, version: str) -> tuple[int, int]:
+    """Fetch and check the buildable files and write the build configuration."""
+    entries = load(manifest)
+    chosen = [entry for entry in entries if entry.rights in BUILDABLE]
+    if not chosen:
+        raise ManifestError("the manifest lists no file a build may use")
+    output.mkdir(parents=True)
+    listing, download = output / "objects.txt", output / "download"
+    listing.write_text("".join(f"{entry.object_name}\n" for entry in chosen))
+    _rclone("copy", "--files-from", str(listing), f"{remote}/{OBJECT_PREFIX}", str(download))
+    problems = []
+    for entry in chosen:
+        path = download / entry.object_name
+        if not path.is_file():
+            problems.append(f"not in the bucket: {entry.file} ({entry.sha256})")
+        elif file_sha256(path) != entry.sha256:
+            problems.append(f"content differs from the manifest: {entry.file}")
+        else:
+            target = output / "inputs" / entry.adapter / entry.file
+            target.parent.mkdir(parents=True, exist_ok=True)
+            path.rename(target)
+    listing.unlink()
+    shutil.rmtree(download, ignore_errors=True)
+    if problems:
+        raise ManifestError("\n".join(problems))
+    config = json.loads(BUILD_DEFAULTS.read_text())
+    config |= {
+        "build_id": f"release-{version}",
+        "output_version": version,
+        # Paths inside the builder container, see scripts/build-knowledge.
+        "sources": [
+            {"adapter": adapter, "directory": f"/inputs/{adapter}"}
+            for adapter in sorted({entry.adapter for entry in chosen})
+        ],
+        "source_manifest_sha256": file_sha256(manifest),
+    }
+    (output / "build.json").write_text(json.dumps(config, indent=2) + "\n")
+    return len(chosen), len(entries) - len(chosen)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="source-manifest", description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in ("check", "add", "upload", "fetch"):
+        command = commands.add_parser(name)
+        command.add_argument("manifest", type=Path)
+        if name == "add":
+            command.add_argument("path", type=Path, metavar="FILE")
+            command.add_argument("--name", dest="file", required=True)
+            command.add_argument("--adapter", required=True, choices=ADAPTERS)
+            command.add_argument("--origin", required=True)
+            command.add_argument("--retrieved", type=date.fromisoformat, default=date.today())
+            command.add_argument("--rights", required=True, choices=RIGHTS)
+            command.add_argument("--rights-reference", required=True)
+            command.add_argument("--valid-until", type=date.fromisoformat)
+            command.add_argument("--note")
+        elif name == "upload":
+            command.add_argument("directory", type=Path)
+            command.add_argument("remote")
+        elif name == "fetch":
+            command.add_argument("remote")
+            command.add_argument("output", type=Path)
+            command.add_argument("--version", required=True)
+    arguments = vars(parser.parse_args(argv))
+    command, manifest = arguments.pop("command"), arguments.pop("manifest")
+    try:
+        if command == "check":
+            entries = load(manifest)
+            free = sum(entry.rights in BUILDABLE for entry in entries)
+            print(f"{len(entries)} files, {free} of them for the build")
+        elif command == "add":
+            add(manifest, arguments.pop("path"), arguments)
+            print(f"added {arguments['file']}")
+        elif command == "upload":
+            print(f"uploaded or already there: {upload(manifest, **arguments)}")
+        else:
+            chosen, skipped = fetch(manifest, **arguments)
+            print(f"fetched {chosen} files, left out {skipped} licensed")
+    except (ManifestError, OSError) as error:
+        print(error, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

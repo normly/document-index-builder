@@ -31,6 +31,8 @@ class BuildConfig:
     strategy_name: str
     strategy_revision: str
     docling: DoclingPdfConfig = DoclingPdfConfig()
+    #: Identifies the list of source files, see scripts/source-manifest.
+    source_manifest_sha256: str | None = None
 
 
 def _keys(
@@ -56,13 +58,19 @@ def load_build_config(path: Path) -> BuildConfig:
             "strategy",
         },
         "build configuration",
-        {"docling"},
+        {"docling", "source_manifest_sha256"},
     )
     for key in ("build_id", "output_version"):
         if not isinstance(raw[key], str) or not re.fullmatch(
             r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", raw[key]
         ):
             raise ValueError(f"invalid {key}")
+    source_manifest = raw.get("source_manifest_sha256")
+    if source_manifest is not None and (
+        not isinstance(source_manifest, str)
+        or not re.fullmatch(r"[0-9a-f]{64}", source_manifest)
+    ):
+        raise ValueError("invalid source_manifest_sha256")
     model = _keys(
         raw["embedding_model"], {"name", "revision", "dimension"}, "embedding model"
     )
@@ -103,4 +111,5 @@ def load_build_config(path: Path) -> BuildConfig:
         "source-adapters",
         "1",
         parse_pdf_config(raw.get("docling", {})),
+        source_manifest,
     )

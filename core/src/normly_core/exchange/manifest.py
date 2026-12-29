@@ -36,9 +36,15 @@ class Manifest:
     embedding_dimension: int
     deliveries: list[DeliveryEntry]
     tables: dict[str, list[FileEntry]]
+    #: The list of source files the release was built from, if there was one.
+    #: Readers that do not know the field ignore it.
+    source_manifest_sha256: str | None = None
 
     def to_bytes(self) -> bytes:
-        return (json.dumps(asdict(self), sort_keys=True, indent=2) + "\n").encode("utf-8")
+        content = asdict(self)
+        if self.source_manifest_sha256 is None:
+            del content["source_manifest_sha256"]
+        return (json.dumps(content, sort_keys=True, indent=2) + "\n").encode("utf-8")
 
     @classmethod
     def from_bytes(cls, data: bytes) -> "Manifest":
@@ -55,6 +61,7 @@ class Manifest:
                 name: [FileEntry(**f) for f in files]
                 for name, files in raw["tables"].items()
             },
+            source_manifest_sha256=raw.get("source_manifest_sha256"),
         )
 
 
