@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 normly contributors
 
+from dataclasses import replace
+
 from normly_core.exchange.manifest import (
     DeliveryEntry,
     FileEntry,
@@ -38,3 +40,9 @@ def test_sha256_file(tmp_path):
     assert sha256_file(path) == (
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     )
+
+
+def test_the_source_manifest_is_recorded_only_if_there_is_one():
+    assert b"source_manifest_sha256" not in _manifest().to_bytes()
+    manifest = replace(_manifest(), source_manifest_sha256="a" * 64)
+    assert Manifest.from_bytes(manifest.to_bytes()) == manifest

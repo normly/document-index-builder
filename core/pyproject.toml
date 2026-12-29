@@ -1,6 +1,6 @@
 [project]
 name = "normly-core"
-version = "0.1.0"
+version = "0.1.1"
 description = "Knowledge domain and repositories for document_index"
 requires-python = ">=3.11"
 license = { text = "AGPL-3.0-or-later" }

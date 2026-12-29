@@ -1,0 +1,291 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 normly contributors
+"""Close the two private buckets to every key but two, and prove it.
+
+By default every Object Storage key of a STACKIT project reaches all buckets of
+that project. A policy on each bucket shuts out everyone except the credentials
+group of the operator and the service account of the build server.
+
+  stackit-buckets apply SOURCES RELEASES --key REMOTE --admin URN --builder URN
+  stackit-buckets check SOURCES RELEASES --role admin   --key REMOTE
+  stackit-buckets check SOURCES RELEASES --role other   --key REMOTE --control BUCKET
+  stackit-buckets check SOURCES RELEASES --role builder --service-account MAIL
+  stackit-buckets clean SOURCES RELEASES --key REMOTE
+
+REMOTE is a remote in the rclone configuration, MAIL the service account
+attached to this server. Run `check` in this order, before any real file is
+uploaded: `admin` places the test objects the other two try to reach.
+Needs Python 3.11, and rclone for --key, but no installed package.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import hmac
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
+
+ENDPOINT = os.environ.get("NORMLY_S3_ENDPOINT", "https://object.storage.eu01.onstackit.cloud")
+METADATA = os.environ.get("NORMLY_METADATA_URL", "http://169.254.169.254")
+REGION = "eu01"
+PREFIX = "access-check/"
+CANARY = PREFIX + "canary.txt"
+URN = r"urn:sgws:identity::\d+:[A-Za-z0-9+=,.@_/-]+"
+
+
+class Failure(Exception):
+    """Something a person has to look at."""
+
+
+def send(
+    method: str, path: str, query: str = "", body: bytes = b"", headers: dict | None = None
+) -> tuple[int, bytes]:
+    url = ENDPOINT + path + (f"?{query}" if query else "")
+    request = urllib.request.Request(url, body or None, headers or {}, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=60) as answer:
+            return answer.status, answer.read()
+    except urllib.error.HTTPError as error:
+        return error.code, error.read()
+    except urllib.error.URLError as error:
+        raise Failure(f"cannot reach {ENDPOINT}: {error.reason}") from error
+
+
+class Key:
+    """An access key and the few signed requests needed here (AWS Signature 4)."""
+
+    def __init__(self, key_id: str, secret: str) -> None:
+        self._id, self._secret = key_id, secret
+
+    def call(self, method: str, path: str, query: str = "", body: bytes = b"") -> tuple[int, bytes]:
+        now = datetime.now(timezone.utc)
+        stamp, day = now.strftime("%Y%m%dT%H%M%SZ"), now.strftime("%Y%m%d")
+        digest = hashlib.sha256(body).hexdigest()
+        host = urllib.parse.urlsplit(ENDPOINT).netloc
+        headers = {"host": host, "x-amz-content-sha256": digest, "x-amz-date": stamp}
+        names = ";".join(headers)
+        path = urllib.parse.quote(path)
+        canonical = "\n".join(
+            [method, path, query, *(f"{k}:{v}" for k, v in headers.items()), "", names, digest]
+        )
+        scope = f"{day}/{REGION}/s3/aws4_request"
+        text = "\n".join(
+            ["AWS4-HMAC-SHA256", stamp, scope, hashlib.sha256(canonical.encode()).hexdigest()]
+        )
+        key = ("AWS4" + self._secret).encode()
+        for part in (day, REGION, "s3", "aws4_request", text):
+            key = hmac.new(key, part.encode(), hashlib.sha256).digest()
+        headers["authorization"] = (
+            f"AWS4-HMAC-SHA256 Credential={self._id}/{scope}, "
+            f"SignedHeaders={names}, Signature={key.hex()}"
+        )
+        return send(method, path, query, body, headers)
+
+
+def key_of_remote(remote: str) -> Key:
+    """Read a key from the rclone configuration file."""
+    dump = subprocess.run(["rclone", "config", "dump"], capture_output=True, text=True)
+    entry = json.loads(dump.stdout or "{}").get(remote.rstrip(":"), {})
+    if not entry.get("access_key_id") or not entry.get("secret_access_key"):
+        raise Failure(f"rclone has no remote {remote} with a key of its own")
+    return Key(entry["access_key_id"], entry["secret_access_key"])
+
+
+def key_of_service_account(mail: str) -> Key:
+    """Ask the metadata service of this server for a key."""
+    url = f"{METADATA}/latest/meta-data/iam/security-credentials/{mail}"
+    try:
+        # The metadata service is on this machine, never behind a proxy.
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(url, timeout=60) as answer:
+            content = json.load(answer)
+        return Key(content["AccessKeyId"], content["SecretAccessKey"])
+    except (OSError, ValueError, KeyError) as error:
+        raise Failure(f"no key for {mail} from the metadata service") from error
+
+
+def policy(bucket: str, admin: str, builder: str, *, writable: bool) -> dict:
+    """Everyone else is denied; the builder gets what a build needs."""
+    whole, objects = f"urn:sgws:s3:::{bucket}", f"urn:sgws:s3:::{bucket}/*"
+    statements = [
+        {
+            "Sid": "only-operator-and-builder",
+            "Effect": "Deny",
+            "NotPrincipal": {"AWS": [admin, builder]},
+            "Action": "s3:*",
+            "Resource": [whole, objects],
+        },
+        {
+            "Sid": "builder",
+            "Effect": "Allow",
+            "Principal": {"AWS": builder},
+            "Action": ["s3:ListBucket", "s3:GetObject", *(["s3:PutObject"] if writable else [])],
+            "Resource": [whole, objects],
+        },
+    ]
+    if writable:
+        statements.append(
+            {
+                "Sid": "builder-never-replaces",
+                "Effect": "Deny",
+                "Principal": {"AWS": builder},
+                "Action": ["s3:PutOverwriteObject", "s3:DeleteObject"],
+                "Resource": [objects],
+            }
+        )
+    return {"Statement": statements}
+
+
+def apply(key: Key, sources: str, releases: str, admin: str, builder: str) -> None:
+    for urn in (admin, builder):
+        if not re.fullmatch(URN, urn):
+            raise Failure(f"not the URN of a group or service account: {urn}")
+    if admin == builder:
+        raise Failure("operator and builder must be two identities")
+    # Look at both buckets before changing the first one.
+    for bucket in (sources, releases):
+        status, body = key.call("GET", f"/{bucket}", "policy=")
+        if status == 200:
+            if admin not in body.decode():
+                raise Failure(f"{bucket} has a policy that does not name {admin}; look at it first")
+        elif status != 404 or b"NoSuchBucketPolicy" not in body:
+            raise Failure(f"cannot read the policy of {bucket} (HTTP {status})")
+        else:
+            status, body = key.call("GET", f"/{bucket}", "list-type=2&max-keys=1")
+            if status != 200 or b"<Contents>" in body:
+                raise Failure(
+                    f"{bucket} must be empty for its first policy: if the URN is wrong, "
+                    "the policy shuts you out, and an empty bucket is no loss"
+                )
+    for bucket, writable in ((sources, False), (releases, True)):
+        content = json.dumps(policy(bucket, admin, builder, writable=writable), indent=2)
+        status, body = key.call("PUT", f"/{bucket}", "policy=", content.encode())
+        if status not in (200, 204):
+            raise Failure(f"policy of {bucket} was refused (HTTP {status}): {body.decode()[:500]}")
+        print(f"policy set: {bucket}")
+    time.sleep(float(os.environ.get("NORMLY_POLICY_DELAY", "15")))
+    for bucket in (sources, releases):
+        if key.call("GET", f"/{bucket}", "policy=")[0] != 200:
+            raise Failure(f"this key no longer reaches {bucket}: --admin was not its group")
+    print("this key still reaches both buckets")
+
+
+#: What each role may do: list, read, create, replace, delete, read the policy.
+ACTIONS = ("list", "read", "create", "replace", "delete", "policy")
+EXPECTED = {
+    "other": {"sources": (), "releases": ()},
+    "builder": {"sources": ("list", "read"), "releases": ("list", "read", "create")},
+}
+
+
+def check(key: Key, role: str, sources: str, releases: str, control: str | None) -> bool:
+    """Try every action and compare; only a clear yes or a clear 403 counts."""
+    if role == "admin":
+        for bucket in (sources, releases):
+            for name in ("canary.txt", "replace.txt", "delete.txt"):
+                status, _ = key.call("PUT", f"/{bucket}/{PREFIX}{name}", body=b"test")
+                if status != 200:
+                    raise Failure(f"operator cannot write to {bucket} (HTTP {status})")
+            if key.call("GET", f"/{bucket}/{CANARY}") != (200, b"test"):
+                raise Failure(f"operator cannot read from {bucket}")
+        print("ok    operator writes and reads; test objects are in place")
+        return True
+    if role == "other":
+        # A key that is simply wrong would be refused as well and prove nothing.
+        if not control:
+            raise Failure("--control needs a bucket this key does reach")
+        status, _ = key.call("GET", f"/{control}", "list-type=2&max-keys=1")
+        if status != 200:
+            raise Failure(f"the key does not even reach {control} (HTTP {status}): no proof")
+        print(f"ok    control: the key works on {control}")
+    good = True
+    if role == "other":
+        for bucket in (sources, releases):
+            status, _ = send("GET", f"/{bucket}/{CANARY}")
+            good &= status == 403
+            print(f"{'ok   ' if status == 403 else 'WRONG'} {bucket}: no key at all, HTTP {status}")
+    for kind, bucket in (("sources", sources), ("releases", releases)):
+        new = f"{PREFIX}{role}-{time.time_ns()}.txt"
+        requests = {
+            "list": ("GET", f"/{bucket}", "list-type=2&max-keys=1", b""),
+            "read": ("GET", f"/{bucket}/{CANARY}", "", b""),
+            "create": ("PUT", f"/{bucket}/{new}", "", b"new"),
+            "replace": ("PUT", f"/{bucket}/{PREFIX}replace.txt", "", b"replaced"),
+            "delete": ("DELETE", f"/{bucket}/{PREFIX}delete.txt", "", b""),
+            "policy": ("GET", f"/{bucket}", "policy=", b""),
+        }
+        for action in ACTIONS:
+            status, _ = key.call(*requests[action])
+            allowed = action in EXPECTED[role][kind]
+            right = status in (200, 204) if allowed else status == 403
+            good &= right
+            wanted = "allowed" if allowed else "refused"
+            print(f"{'ok   ' if right else 'WRONG'} {bucket}: {action} should be {wanted}, HTTP {status}")
+    return good
+
+
+def clean(key: Key, sources: str, releases: str) -> None:
+    """Remove the test objects, and nothing outside their prefix."""
+    for bucket in (sources, releases):
+        query = "list-type=2&prefix=" + urllib.parse.quote(PREFIX, safe="")
+        status, body = key.call("GET", f"/{bucket}", query)
+        if status != 200:
+            raise Failure(f"cannot list {bucket} (HTTP {status})")
+        for name in re.findall(r"<Key>([^<]+)</Key>", body.decode()):
+            if name.startswith(PREFIX):
+                status, _ = key.call("DELETE", f"/{bucket}/{name}")
+                if status not in (200, 204):
+                    raise Failure(f"cannot delete {bucket}/{name} (HTTP {status})")
+    print("test objects removed")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="stackit-buckets", description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in ("apply", "check", "clean"):
+        command = commands.add_parser(name)
+        command.add_argument("sources")
+        command.add_argument("releases")
+        if name == "check":
+            who = command.add_mutually_exclusive_group(required=True)
+            who.add_argument("--key")
+            who.add_argument("--service-account")
+            command.add_argument("--role", required=True, choices=("admin", "other", "builder"))
+            command.add_argument("--control")
+        else:
+            command.add_argument("--key", required=True)
+        if name == "apply":
+            command.add_argument("--admin", required=True)
+            command.add_argument("--builder", required=True)
+    args = parser.parse_args(argv)
+    try:
+        mail = getattr(args, "service_account", None)
+        key = key_of_service_account(mail) if mail else key_of_remote(args.key)
+        if args.command == "apply":
+            apply(key, args.sources, args.releases, args.admin, args.builder)
+        elif args.command == "clean":
+            clean(key, args.sources, args.releases)
+        elif not check(key, args.role, args.sources, args.releases, args.control):
+            print("the buckets are NOT closed as intended: upload no real file", file=sys.stderr)
+            return 1
+    except Failure as error:
+        print(error, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

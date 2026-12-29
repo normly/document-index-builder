@@ -1,0 +1,17 @@
+#cloud-config
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Prepares an Ubuntu 24.04 server for scripts/run-knowledge-build. It holds no
+# secret and no name of a project, so the server can be deleted after a build
+# and created again from this file. See docs/guide/stackit-build.md.
+package_update: true
+packages:
+  - docker.io
+  - docker-compose-v2
+  - rclone
+  - curl
+  - git
+runcmd:
+  - curl --fail --silent --show-error --location --output /tmp/cosign https://github.com/sigstore/cosign/releases/download/v2.6.1/cosign-linux-amd64
+  - echo "064954c5d8c7e3b28188eee5b1727b31c411550bc5fefd41aa672d3c761d103a  /tmp/cosign" | sha256sum --check && install -m 0755 /tmp/cosign /usr/local/bin/cosign
+  - usermod --append --groups docker ubuntu
+  - install --directory --owner ubuntu --group ubuntu --mode 0700 /var/lib/normly-build
