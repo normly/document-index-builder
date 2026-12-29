@@ -19,6 +19,8 @@ Pass `NORMLY_DATABASE_URL` through the environment and use an empty, dedicated b
 
 Each database is claimed by a build ID and a fingerprint of configuration, input hashes and builder implementation, protected by a database advisory lock. Implementation identity includes source/image identifiers, actual package/migration source digests, Python version and an installed-package-version digest. Reusing another build's storage, changing configuration/inputs, or changing implementation is refused before old delivery hashes can be skipped. Even a developer dependency upgrade or source-only formatting change conservatively requires fresh build storage. A retry with the same inputs and implementation can reuse the same identity and idempotent deliveries. A different experiment needs a different database, not just a new output path. Consumer import markers also prevent accidental reuse.
 
+An optional `source_manifest_sha256` in the configuration is copied into the signed manifest of the release. [Building on a private STACKIT server](stackit-build.md) uses it to tie a release to its list of source files.
+
 Rows that consumers point at keep their ids across databases, see [DI-006](../adr/README.md#di-006--same-ids-in-every-rebuild).
 
 Every file in an input directory must be read by one of the configured adapters, which recognise files by name (`baua_trgs_*.pdf`, `dguv_*.pdf`, `eur_lex_*.pdf`). The build stops before extraction and names the files that none of them reads, including notes and files in subdirectories.

@@ -26,6 +26,7 @@ def export_dump(
     embedding_model_revision: str,
     rows_per_part: int = 100_000,
     now: datetime | None = None,
+    source_manifest_sha256: str | None = None,
 ) -> Path:
     """
     Write a signed dump to ``<out_dir>/<dump_version>``. Versions are
@@ -37,7 +38,7 @@ def export_dump(
     try:
         _write_dump(
             repository, dump_dir, dump_version, private_key_pem,
-            embedding_model_revision, rows_per_part, now,
+            embedding_model_revision, rows_per_part, now, source_manifest_sha256,
         )
     except BaseException:
         shutil.rmtree(dump_dir, ignore_errors=True)
@@ -53,6 +54,7 @@ def _write_dump(
     embedding_model_revision: str,
     rows_per_part: int,
     now: datetime | None,
+    source_manifest_sha256: str | None,
 ) -> None:
     tables = {}
     models: set[str] = set()
@@ -78,6 +80,7 @@ def _write_dump(
         embedding_dimension=EMBEDDING_DIMENSION,
         deliveries=[DeliveryEntry(*d) for d in repository.exportable_deliveries()],
         tables=tables,
+        source_manifest_sha256=source_manifest_sha256,
     )
     data = manifest.to_bytes()
     (dump_dir / "manifest.json").write_bytes(data)

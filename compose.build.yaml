@@ -27,3 +27,7 @@ services:
         condition: service_healthy
 volumes:
   build-data:
+networks:
+  # The builder reads source texts and needs nothing but its database.
+  default:
+    internal: true

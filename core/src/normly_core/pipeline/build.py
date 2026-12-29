@@ -135,6 +135,7 @@ def run_build(
                     dump_version=config.output_version,
                     private_key_pem=private_pem,
                     embedding_model_revision=config.embedding_model_revision,
+                    source_manifest_sha256=config.source_manifest_sha256,
                 )
                 manifest = verify_dump(
                     directory,
