@@ -21,6 +21,7 @@ from normly_core.graph.postgres.repositories import (
     PostgresSegmentRepository,
 )
 from normly_core.pipeline import document_embedding, identity, references, work_assignment
+from normly_core.pipeline.diagnostics import describe_error
 from normly_core.pipeline.domain import RawRecord, SourceAdapter
 from normly_core.pipeline.embeddings import MODEL_NAME, EmbeddingModel
 
@@ -277,7 +278,7 @@ def run_adapter(adapter: SourceAdapter, session: Session) -> RunSummary:
                 delta = process(record, delivery)
         except Exception as error:  # noqa: BLE001 — isolation is the point
             print(
-                f"record {record.raw_designation!r} failed: {error!r}",
+                f"record {record.content_hash} failed: {describe_error(error)}",
                 file=sys.stderr,
             )
             summary.records_failed += 1

@@ -482,8 +482,12 @@ class DguvAdapter:
         self.source_id = source_id
         self.docling_markdown_dir = docling_markdown_dir
 
+    def source_files(self) -> list[Path]:
+        """Return the files in the directory this adapter reads, in order."""
+        return sorted(self.directory.glob(_FILE_PATTERN))
+
     def fetch(self) -> Iterable[RawRecord]:
-        for pdf_path in sorted(self.directory.glob(_FILE_PATTERN)):
+        for pdf_path in self.source_files():
             # One unreadable file must cost only that file. Without this, the
             # error would surface in the runner's `for record in fetch()` line,
             # outside its per-record guard, aborting the run and losing every

@@ -126,7 +126,7 @@ def _verify(args) -> int:
 
 
 def _export_tombstones(database_url: str) -> int:
-    engine = create_engine(database_url)
+    engine = create_engine(database_url, hide_parameters=True)
     try:
         with Session(engine) as session:
             rows = PostgresKnowledgeExchangeRepository(session).export_tombstone_support()
@@ -143,7 +143,7 @@ def _import_tombstones(database_url: str) -> int:
     except ValueError as exc:
         print(f"invalid tombstone document: {exc}", file=sys.stderr)
         return 1
-    engine = create_engine(database_url)
+    engine = create_engine(database_url, hide_parameters=True)
     try:
         with Session(engine) as session:
             try:
@@ -239,7 +239,7 @@ def main(argv: list[str] | None = None) -> int:
             print("NORMLY_KB_BASE_URL environment variable is required", file=sys.stderr)
             return 1
 
-    engine = create_engine(database_url)
+    engine = create_engine(database_url, hide_parameters=True)
     try:
         with Session(engine) as session:
             repository = PostgresKnowledgeExchangeRepository(session)

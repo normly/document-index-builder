@@ -19,6 +19,8 @@ from normly_core.pipeline.adapters.dguv import DguvAdapter
 
 from normly_core.pipeline.adapters.eur_lex import EurLexAdapter
 
+from normly_core.pipeline.diagnostics import BuildRefused, describe_error
+
 from normly_core.pipeline.domain import SourceAdapter
 
 from normly_core.pipeline.sources import resolve_source
@@ -115,9 +117,13 @@ def main(argv: list[str] | None = None) -> int:
                 output_dir=args.output_directory,
                 signing_key_file=args.signing_key_file,
             )
-        except (ValueError, OSError):
+        except BuildRefused as error:
+            print(f"build refused: {error}", file=sys.stderr)
+            return 1
+        except Exception as error:  # noqa: BLE001 - a traceback could quote sources
             print(
-                "build refused; check configuration, permissions and local build diagnostics",
+                "build refused; check configuration, permissions and local build "
+                f"diagnostics ({describe_error(error)})",
                 file=sys.stderr,
             )
             return 1
@@ -127,7 +133,7 @@ def main(argv: list[str] | None = None) -> int:
     from normly_core.pipeline.document_embedding import backfill_document_embeddings
     from normly_core.pipeline.runner import run_adapter
 
-    engine = create_engine(database_url)
+    engine = create_engine(database_url, hide_parameters=True)
     try:
         with Session(engine) as session, session.begin():
             if args.command == "ingest":

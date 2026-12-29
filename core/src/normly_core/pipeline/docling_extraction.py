@@ -55,6 +55,7 @@ from docling.datamodel.pipeline_options import (
 from docling.document_converter import DocumentConverter, PdfFormatOption
 from docling.exceptions import ConversionError as _DoclingConversionError
 from docling_core.types.doc import DoclingDocument
+from normly_core.pipeline.diagnostics import BuildRefused, describe_error
 from normly_core.pipeline.docling_config import (
     DoclingPdfConfig, DOCLING_PDF_CONFIG, current_pdf_config,
 )
@@ -139,9 +140,12 @@ def report_skipped_source(path: Path, error: Exception) -> None:
     instead, mirroring how runner.py reports a failed record: on stderr, named,
     and not fatal.
     """
+    reason = describe_error(error.__cause__ or error)
     if _STRICT_EXTRACTION.get():
-        raise ValueError("a source file was skipped; refusing a partial release") from error
-    print(f"skipping {path}: {error!r}", file=sys.stderr)
+        raise BuildRefused(
+            f"a source file was skipped, refusing a partial release: {path} ({reason})"
+        ) from error
+    print(f"skipping {path}: {reason}", file=sys.stderr)
 
 
 def _get_converter(artifacts_path_value: str | None) -> DocumentConverter:

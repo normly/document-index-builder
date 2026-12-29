@@ -185,11 +185,14 @@ class BauaAdapter:
         self.source_id = source_id
         self.docling_markdown_dir = docling_markdown_dir
 
-    def fetch(self) -> Iterable[RawRecord]:
-        paths = sorted(
+    def source_files(self) -> list[Path]:
+        """Return the files in the directory this adapter reads, in order."""
+        return sorted(
             path for pattern in _FILE_PATTERNS for path in self.directory.glob(pattern)
         )
-        for pdf_path in paths:
+
+    def fetch(self) -> Iterable[RawRecord]:
+        for pdf_path in self.source_files():
             # One unreadable file must cost only that file -- the runner
             # cannot isolate a failure raised inside fetch() itself (it
             # surfaces while pulling the next record, outside the runner's

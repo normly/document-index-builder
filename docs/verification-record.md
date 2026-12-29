@@ -92,10 +92,9 @@ of populated output.
   Actual registry publication, OIDC signatures, SBOM/provenance uploads and
   release assets still require an authorized CI run.
 - User-data migrations, new passage/batch/notification contracts and production
-  rollback remain gated by the separate `web_app` cutover design. Fresh isolated
-  experimental databases do not promise identical UUIDs across rebuilds;
-  export/import preserves a build's identifiers and retains missing IDs as
-  tombstones.
+  rollback remain gated by the separate `web_app` cutover design. Rebuilds keep
+  the ids of works, documents, edges and unchanged segments since DI-006;
+  export/import retains missing IDs as tombstones.
 - Knowledge signing keys used by tests were ephemeral and synthetic. No real
   signing ceremony, corpus publication, production key management or encrypted
   infrastructure setup was performed by this change.
@@ -123,3 +122,15 @@ the rendered PDF.
 - Full suite: **499 passed, 8 skipped, 29 failed**. The failures trace to the
   missing prepared local embedding model (`a prepared local embedding model
   directory is required`); no model was downloaded for this run.
+
+## Repeated builds — 2026-12-29
+
+- Full suite with prepared models and PostgreSQL/pgvector: **540 passed,
+  7 skipped** (opt-in image, real-PDF and annotation checks).
+- Two builds in separate databases, imported one after the other into a
+  consumer: works, documents, edges and unchanged segments kept their ids. The
+  same tests fail with random ids.
+- Trial merge with `feat/passage-search` (conflicts resolved, not pushed): **678
+  passed, 7 skipped**.
+- Synthetic records only. No real corpus was rebuilt, no image was built, and
+  extraction by Docling was not compared between two runs.
