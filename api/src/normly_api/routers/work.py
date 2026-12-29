@@ -13,6 +13,7 @@ from normly_core.graph.postgres.repositories import PostgresEdgeRepository
 
 from normly_api.dependencies import get_session
 from normly_api.errors import NOT_FOUND_RESPONSE
+from normly_api.parameters import JurisdictionCode
 from normly_api.schemas import WorkStructureEntryResponse, WorkStructureResponse
 
 work_router = APIRouter(prefix="/v1/documents", tags=["work"])
@@ -30,7 +31,7 @@ def _entry_to_response(entry: WorkStructureEntry) -> WorkStructureEntryResponse:
     "/{document_id}/work", response_model=WorkStructureResponse, responses=NOT_FOUND_RESPONSE,
 )
 def get_work_structure(
-    document_id: uuid.UUID, jurisdiction: str, session: Session = Depends(get_session),
+    document_id: uuid.UUID, jurisdiction: JurisdictionCode, session: Session = Depends(get_session),
 ) -> WorkStructureResponse:
     structure = PostgresEdgeRepository(session).get_work_structure_for_jurisdiction(
         document_id, jurisdiction

@@ -17,6 +17,7 @@ from normly_core.graph.postgres.repositories import (
 
 from normly_api.dependencies import get_session
 from normly_api.errors import NOT_FOUND_RESPONSE
+from normly_api.parameters import JurisdictionCode, LookupText
 from normly_api.schemas import (
     DesignationResponse,
     DocumentResponse,
@@ -88,7 +89,7 @@ def document_to_response(document: Document, session: Session) -> DocumentRespon
 
 @documents_router.get("", response_model=DocumentResponse, responses=NOT_FOUND_RESPONSE)
 def search_documents(
-    issuer: str, designation: str, jurisdiction: str,
+    issuer: LookupText, designation: LookupText, jurisdiction: JurisdictionCode,
     session: Session = Depends(get_session),
 ) -> DocumentResponse:
     doc_repo = PostgresDocumentRepository(session)
@@ -109,7 +110,7 @@ def search_documents(
     "/{document_id}", response_model=DocumentResponse, responses=NOT_FOUND_RESPONSE
 )
 def get_document(
-    document_id: uuid.UUID, jurisdiction: str,
+    document_id: uuid.UUID, jurisdiction: JurisdictionCode,
     session: Session = Depends(get_session),
 ) -> DocumentResponse:
     doc_repo = PostgresDocumentRepository(session)

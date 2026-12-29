@@ -16,7 +16,7 @@ from normly_core.graph.postgres.lifecycle import PostgresLifecycleRepository
 from normly_api.dependencies import get_session
 
 from normly_api.errors import COMMON_ERROR_RESPONSES, register_exception_handlers
-from normly_api.rate_limit import enforce_rate_limit
+from normly_api.rate_limit import ApiRateLimits, enforce_rate_limit
 from normly_api.routers.documents import documents_router
 from normly_api.routers.edges import edges_router
 from normly_api.routers.export import export_router
@@ -58,6 +58,8 @@ def create_app() -> FastAPI:
         },
         lifespan=lifespan,
     )
+    # Read at start, so an invalid value fails it (see ApiRateLimits).
+    app.state.rate_limits = ApiRateLimits.from_env()
 
     @app.get(
         "/health/ready", tags=["health"], responses={503: COMMON_ERROR_RESPONSES[503]}

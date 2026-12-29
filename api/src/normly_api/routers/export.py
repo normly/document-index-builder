@@ -14,6 +14,7 @@ from normly_core.graph.postgres.repositories import (
 )
 
 from normly_api.dependencies import get_session
+from normly_api.parameters import JurisdictionCode
 from normly_api.routers.documents import document_to_response
 from normly_api.schemas import EdgeResponse, ErrorResponse, ExportResponse, LicenseNotice
 
@@ -41,7 +42,7 @@ _UNSUPPORTED_FORMAT_RESPONSE = {
     "/export", response_model=ExportResponse, responses=_UNSUPPORTED_FORMAT_RESPONSE
 )
 def export_free_graph(
-    jurisdiction: str, format: str = "json",
+    jurisdiction: JurisdictionCode, format: str = "json",
     session: Session = Depends(get_session),
 ) -> ExportResponse:
     if format != "json":

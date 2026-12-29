@@ -46,6 +46,10 @@ services:
         condition: service_completed_successfully
   retrieval:
     <<: *runtime
+    environment:
+      <<: *runtime-env
+      NORMLY_API_REQUESTS_PER_MINUTE: ${NORMLY_API_REQUESTS_PER_MINUTE:-300}
+      NORMLY_API_REQUESTS_PER_ADDRESS_PER_MINUTE: ${NORMLY_API_REQUESTS_PER_ADDRESS_PER_MINUTE:-900}
     depends_on:
       bootstrap:
         condition: service_completed_successfully

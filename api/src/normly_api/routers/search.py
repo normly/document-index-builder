@@ -10,6 +10,7 @@ from normly_core.graph.postgres.repositories import PostgresDocumentRepository
 from normly_core.embeddings import MODEL_NAME, EmbeddingModel
 
 from normly_api.dependencies import get_embedding_model, get_session
+from normly_api.parameters import JurisdictionCode, LookupText
 from normly_api.routers.documents import document_to_response
 from normly_api.schemas import WorkSearchResponse, WorkSearchResultResponse
 
@@ -21,7 +22,7 @@ _MAX_LIMIT = 100
 
 @search_router.get("/search", response_model=WorkSearchResponse)
 def search_documents_endpoint(
-    jurisdiction: str, q: str | None = None, issuer: str | None = None,
+    jurisdiction: JurisdictionCode, q: LookupText | None = None, issuer: LookupText | None = None,
     # Declarative bounds rather than a manual min() clamp: the clamp only
     # capped the upper end, so a negative value reached SQL and came back as a
     # 503 -- an unauthenticated caller could raise the exact signal that means

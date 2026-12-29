@@ -16,6 +16,7 @@ from normly_core.graph.postgres.repositories import (
 
 from normly_api.dependencies import get_session
 from normly_api.errors import NOT_FOUND_RESPONSE
+from normly_api.parameters import JurisdictionCode
 from normly_api.schemas import ValidityResponse
 
 validity_router = APIRouter(prefix="/v1/documents", tags=["validity"])
@@ -27,7 +28,7 @@ validity_router = APIRouter(prefix="/v1/documents", tags=["validity"])
     responses=NOT_FOUND_RESPONSE,
 )
 def get_validity(
-    document_id: uuid.UUID, jurisdiction: str,
+    document_id: uuid.UUID, jurisdiction: JurisdictionCode,
     session: Session = Depends(get_session),
 ) -> ValidityResponse:
     # This endpoint makes a statement ABOUT one specific document, so it needs
