@@ -88,6 +88,7 @@ The build may share a server with the application that uses the knowledge base. 
 - `NORMLY_BUILD_MEMORY_GB` (default 8) and `NORMLY_BUILD_CPUS` (default 2) limit the builder; its database gets 2 GB more. If memory runs out, the kernel ends the build first.
 - A run refuses to start unless that memory is available and 20 GB of disk are free (`NORMLY_BUILD_DISK_GB`).
 - The build has a Compose project, network and database of its own. It never uses those of the application.
+- Ten TRGS with 280 pages took 32 minutes with these limits on a machine with four processors, and at most 4.4 GB of memory.
 - `docker image rm` removes the builder image after a build, about 8 GB.
 
 If a build is refused because a file needs review, the log names the file by its SHA-256, the reason, and nothing else. Look the hash up in `sources.toml`.
