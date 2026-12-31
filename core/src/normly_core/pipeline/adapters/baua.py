@@ -107,6 +107,49 @@ def _designation_hint_from_filename(pdf_path: Path) -> str | None:
     return designation
 
 
+def _named_in_page_header(document: object, designation: str) -> bool:
+    """Return whether a page header in the front matter names `designation`.
+
+    Docling separates running headers such as "TRGS 001 Seite - 1 -" from the
+    body, and some publications print their designation as text nowhere else.
+    A header names the publication itself, not one it refers to.
+    """
+    for item in getattr(document, "texts", None) or []:
+        if _item_label(item) != "page_header":
+            continue
+        pages = _page_numbers(item)
+        if not pages or min(pages) > _MAX_DESIGNATION_PAGE:
+            continue
+        match = _DESIGNATION_SEARCH_PATTERN.match(" ".join(item.text.split()))
+        if match and f"{match[1].upper()} {' '.join(match[2].split())}" == designation:
+            return True
+    return False
+
+
+def _title_in_cover_table(document: object, designation: str) -> str | None:
+    """Read the title from the table on the cover that names `designation`.
+
+    The cover of a TRGS is a small table: "Technische Regeln für ...", the
+    title, the designation. Any other shape yields no title.
+    """
+    for table in getattr(document, "tables", None) or []:
+        if 1 not in _page_numbers(table):
+            continue
+        cells = [" ".join(cell.text.split()) for cell in table.data.table_cells]
+        if designation not in cells:
+            continue
+        others = [
+            cell
+            for cell in cells
+            if cell and cell != designation and not cell.startswith("Technische Regel")
+        ]
+        if len(others) == 1:
+            # A soft hyphen inside a word marks a line break, elsewhere a dash.
+            joined = re.sub(r"(?<=\w)\xad\s*(?=[a-zäöüß])", "", others[0])
+            return joined.replace("\xad", "-")
+    return None
+
+
 def _find_designation(
     items: list[object], *, filename_hint: str | None = None
 ) -> tuple[str, str | None]:
@@ -216,9 +259,12 @@ class BauaAdapter:
         document = extract_document(pdf_path)
         items = list(document.iterate_items())
         item_objects = [item for item, _level in items]
-        designation, title = _find_designation(
-            item_objects, filename_hint=_designation_hint_from_filename(pdf_path)
-        )
+        hint = _designation_hint_from_filename(pdf_path)
+        designation, title = _find_designation(item_objects, filename_hint=hint)
+        if not designation and hint and _named_in_page_header(document, hint):
+            designation = hint
+        if designation and title is None:
+            title = _title_in_cover_table(document, designation)
 
         # Preserve every extracted text item. A blank line before a verified
         # numbered heading carries the Docling boundary into RawRecord, whose

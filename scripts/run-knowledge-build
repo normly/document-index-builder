@@ -14,7 +14,9 @@ usage='Usage: run-knowledge-build MANIFEST VERSION SIGNING_KEY
   NORMLY_BUILDER_VERSION   builder release to use, e.g. 0.1.1
   NORMLY_SERVICE_ACCOUNT   mail of the service account attached to this STACKIT
                            server; without it rclone needs its own credentials
-  NORMLY_BUILD_HOME        working directory, default /var/lib/normly-build'
+  NORMLY_BUILD_HOME        working directory, default /var/lib/normly-build
+  NORMLY_BUILD_MEMORY_GB   memory limit of the builder, default 8
+  NORMLY_BUILD_CPUS        processor limit of the builder, default 2'
 die() { echo "run-knowledge-build: $*" >&2; exit 1; }
 [[ $# == 3 ]] || { echo "$usage" >&2; exit 2; }
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -27,10 +29,24 @@ registry=ghcr.io/normly/document-index-builder/builder
 metadata=${NORMLY_METADATA_URL:-http://169.254.169.254}
 release_path="$NORMLY_RELEASES_REMOTE/kb/$version"
 
+# The server may run other services. Refuse to start instead of taking the
+# memory or disk they need; the database of the build gets 2 GB of its own.
+memory=${NORMLY_BUILD_MEMORY_GB:-8}
+[[ "$memory" =~ ^[1-9][0-9]*$ ]] || die "NORMLY_BUILD_MEMORY_GB must be a whole number"
+export NORMLY_BUILD_MEMORY=${memory}g NORMLY_BUILD_CPUS=${NORMLY_BUILD_CPUS:-2}
+available=$(awk '/^MemAvailable:/ {print int($2 / 1048576)}' "${NORMLY_MEMINFO:-/proc/meminfo}")
+(( available >= memory + 2 )) \
+  || die "only $available GB of memory available, the build needs up to $((memory + 2)) GB"
+
 umask 077
 mkdir -p -- "$home"
 exec 9> "$home/lock"
 flock -n 9 || die "another build is running"
+for path in "$home" "$(docker info --format '{{.DockerRootDir}}')"; do
+  free=$(df --output=avail -BG -- "$path" | tail -n 1 | tr -dc '0-9')
+  (( free >= ${NORMLY_BUILD_DISK_GB:-20} )) \
+    || die "only $free GB free at $path, the build wants ${NORMLY_BUILD_DISK_GB:-20} GB"
+done
 
 # The database of an interrupted run holds source text. Its name is used by
 # this script alone, so it can be removed before and after.

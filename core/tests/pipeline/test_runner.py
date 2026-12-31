@@ -143,7 +143,7 @@ def test_run_adapter_counts_only_what_it_actually_created(db_session):
     assert len(db_session.execute(select(SegmentORM)).scalars().all()) == 1
 
 
-def test_run_adapter_enqueues_unparseable_designations(db_session):
+def test_run_adapter_enqueues_unparseable_designations(db_session, capsys):
     source = _make_source(db_session)
     record = RawRecord(
         source_id=source.id, content_hash="sha256:runner-ambiguous", raw_designation="   ",
@@ -153,6 +153,7 @@ def test_run_adapter_enqueues_unparseable_designations(db_session):
 
     summary = run_adapter(adapter, db_session)
 
+    assert "record sha256:runner-ambiguous needs review" in capsys.readouterr().err
     assert summary.records_enqueued_for_review == 1
     assert summary.documents_created == 0
 
