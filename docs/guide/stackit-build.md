@@ -56,50 +56,67 @@ The buckets may share a STACKIT project with other services. By default every Ob
 | Identity | sources | releases |
 |---|---|---|
 | Credentials group of the operator, used by nothing else | everything | everything |
-| Service account of the build server | list, read | list, read, create; never replace or delete |
+| Credentials group of the builder | list, read | list, read, create; never replace or delete |
 | Every other key of the project, and no key | nothing | nothing |
 
 [`scripts/stackit-buckets`](../../scripts/stackit-buckets) sets the policies and proves them. Do this before the first real file is uploaded:
 
 ```sh
-scripts/stackit-buckets apply SOURCES RELEASES --key stackit-build --admin <group URN> --builder <service account URN>
+scripts/stackit-buckets apply SOURCES RELEASES --key stackit-build --admin <group URN> --builder <group URN>
 scripts/stackit-buckets check SOURCES RELEASES --role admin --key stackit-build
 scripts/stackit-buckets check SOURCES RELEASES --role other --key <remote with an existing key> --control <bucket it uses>
-# on the server
-scripts/stackit-buckets check SOURCES RELEASES --role builder --service-account <mail>
+scripts/stackit-buckets check SOURCES RELEASES --role builder --key <remote with a key of the builder>
 scripts/stackit-buckets clean SOURCES RELEASES --key stackit-build
 ```
 
 - `apply` sets a first policy on empty buckets only. With a wrong operator URN the policy shuts out everyone, and an empty bucket is no loss. A later `apply` has to name the same operator.
 - `check --role other` first shows that the key works on a bucket it is meant for. A key that is simply invalid would be refused too and prove nothing. Run it for one key of every credentials group in the project.
 - Whoever may create credentials in the project can add a key to the operator's group. The policies protect against keys, not against administrators of the project.
+- The policies bind the builder's key in these two buckets only. In the other buckets of the project it may do what every key of the project may do. Create it for one build with an expiry date and delete it afterwards.
 - Never delete the operator's credentials group. A lost key is replaced by a new one in the same group.
 
-The server needs `docker` with the compose plugin, `rclone`, `cosign`, `curl` and Python 3.11 or newer. It needs outgoing connections to Object Storage, `ghcr.io` and the Sigstore services, and Docker Hub for PostgreSQL. It needs incoming SSH from the operator only. [`builds/stackit-server.yaml`](../../builds/stackit-server.yaml) installs all of it as cloud-init user data on Ubuntu 24.04.
+The server needs `docker` with the compose plugin, `rclone`, `cosign`, `curl` and Python 3.11 or newer. It needs outgoing connections to Object Storage, `ghcr.io` and the Sigstore services, and Docker Hub for PostgreSQL. It needs incoming SSH from the operator only.
+
+### Service account or key
+
+A server used for builds only can take its keys from an attached service account: `--builder` is then the URN of the account, and `NORMLY_SERVICE_ACCOUNT` its mail. Do not attach one to a server that runs other containers. The metadata service answers every process on the server, and by default containers reach it too, so each of them could read the sources.
+
+## Beside other services
+
+The build may share a server with the application that uses the knowledge base. It then has to stay the weaker one:
+
+- `NORMLY_BUILD_MEMORY_GB` (default 8) and `NORMLY_BUILD_CPUS` (default 2) limit the builder; its database gets 2 GB more. If memory runs out, the kernel ends the build first.
+- A run refuses to start unless that memory is available and 20 GB of disk are free (`NORMLY_BUILD_DISK_GB`).
+- The build has a Compose project, network and database of its own. It never uses those of the application.
+- Ten TRGS with 280 pages took 32 minutes with these limits on a machine with four processors, and at most 4.4 GB of memory.
+- `docker image rm` removes the builder image after a build, about 8 GB.
+
+If a build is refused because a file needs review, the log names the file by its SHA-256, the reason, and nothing else. Look the hash up in `sources.toml`.
 
 ## A run
 
 ```sh
 export NORMLY_SOURCES_REMOTE=stackit:SOURCES_BUCKET
 export NORMLY_RELEASES_REMOTE=stackit:RELEASES_BUCKET
-export NORMLY_SERVICE_ACCOUNT=<mail of the attached service account>
+export RCLONE_CONFIG=/dev/shm/rclone.conf   # key of the builder, in memory only
 export NORMLY_BUILDER_VERSION=<X.Y.Z>
 scripts/run-knowledge-build sources.toml 2026.12.1 /path/to/signing-key.pem
 ```
 
 - Use the scripts of the same release tag as `NORMLY_BUILDER_VERSION`.
-- Keys for Object Storage come from the metadata service, live 48 hours and never reach a container. If the first request ever is refused, wait a minute and try again.
+- Keys for Object Storage never reach a container. From the metadata service they live 48 hours; if the first request ever is refused, wait a minute and try again.
 - The builder runs by the digest whose signature was checked, in a network without a way out.
 - The signed manifest of the release records the SHA-256 of `sources.toml` as `source_manifest_sha256`. `sha256sum` on a version from Git shows whether it is the one.
-- The working directory and the build database are removed after every run, and before the next one if the server was cut off. Between builds, delete the server with its volume and public IP, since nothing on it is needed again. A stopped server still costs its full price, a deallocated one still its volume and address. The service account stays, so the policies stay valid.
+- The working directory and the build database are removed after every run, and before the next one if the server was cut off.
 - An interrupted upload leaves a version without `manifest.json`. It is unusable. Use the next version number.
 
 `NORMLY_REHEARSAL=1` with `NORMLY_BUILDER_IMAGE` runs an image that was not verified. Use it for synthetic files only.
 
-## Moving to a project of its own
+## Splitting it off later
 
-Create buckets, operator group, service account and server there, run `apply` and `check` with the new names, and copy the objects with `rclone copy`. Then change the two remotes and the service account of the run. Bucket names, project and account stand in no script, and neither the manifest nor the object names change.
+- **Own server:** [`builds/stackit-server.yaml`](../../builds/stackit-server.yaml) installs everything as cloud-init user data on Ubuntu 24.04. The commands stay the same. Delete the server with its volume and public IP between builds: a stopped one costs its full price, a deallocated one still its volume and address.
+- **Own project:** create buckets and the two identities there, run `apply` and `check` with the new names, and copy the objects with `rclone copy`. Bucket names and project stand in no script, and neither the manifest nor the object names change.
 
 ## Approval
 
-A person verifies the release with the trusted public key, compares it with the previous one, and copies `kb/<version>/` to the public bucket. Only then do they change `kb/latest`. The server has no access to the public bucket.
+A person verifies the release with the trusted public key, compares it with the previous one, and copies `kb/<version>/` to the public bucket. Only then do they change `kb/latest`. Do this from the operator's machine, not with the builder's key.

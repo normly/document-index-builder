@@ -25,6 +25,7 @@ URNS = {
     "ADMINKEY": GROUP + "build-admin",
     "OTHERKEY": GROUP + "default",
     "BUILDERKEY": "urn:sgws:identity::123:user/knowledge-build",
+    "BUILDGROUPKEY": GROUP + "knowledge-build",
 }
 
 
@@ -40,8 +41,7 @@ class Store:
             named = principal["AWS"] if isinstance(principal["AWS"], list) else [principal["AWS"]]
             if (who in named) != ("Principal" in rule):
                 continue
-            actions = [rule["Action"]] if isinstance(rule["Action"], str) else rule["Action"]
-            if action not in actions and "s3:*" not in actions:
+            if not self.matches(rule, action):
                 continue
             if not any(re.fullmatch(r.replace("*", ".*"), resource) for r in rule["Resource"]):
                 continue
@@ -84,10 +84,16 @@ class Store:
             return 204, b""
         return (200, objects[name]) if name in objects else (404, b"")
 
+    @staticmethod
+    def matches(rule, action):
+        if "NotAction" in rule:
+            return action not in rule["NotAction"]
+        return rule["Action"] == "s3:*" or action in rule["Action"]
+
     def denied(self, who, action, bucket):
         rules = json.loads(self.policies.get(bucket, '{"Statement": []}'))["Statement"]
         return any(
-            r["Effect"] == "Deny" and action in r["Action"] and r.get("Principal") == {"AWS": who}
+            r["Effect"] == "Deny" and self.matches(r, action) and r.get("Principal") == {"AWS": who}
             for r in rules
         )
 
@@ -121,7 +127,7 @@ def cloud(tmp_path):
     tools.mkdir()
     remotes = {
         name: {"type": "s3", "access_key_id": key, "secret_access_key": "s"}
-        for name, key in (("mine", "ADMINKEY"), ("old", "OTHERKEY"))
+        for name, key in (("mine", "ADMINKEY"), ("old", "OTHERKEY"), ("build", "BUILDGROUPKEY"))
     }
     (tools / "rclone").write_text(f"#!/bin/sh\necho '{json.dumps(remotes)}'\n")
     (tools / "rclone").chmod(0o755)
@@ -169,6 +175,14 @@ def test_policies_close_the_buckets_and_the_check_proves_it(cloud):
     assert run("clean", "--key", "mine").returncode == 0
     assert store.buckets["src"] == {"sha256/real.pdf": b"kept"}
     assert store.buckets["rel"] == {}
+
+
+def test_a_credentials_group_as_builder_is_held_to_the_same_rights(cloud):
+    _, run = cloud
+    run("apply", "--key", "mine", "--admin", URNS["ADMINKEY"], "--builder", URNS["BUILDGROUPKEY"])
+    for role in (ADMIN, OTHER, ("--role", "builder", "--key", "build")):
+        result = run("check", *role)
+        assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_the_check_fails_while_a_project_key_still_reaches_the_buckets(cloud):

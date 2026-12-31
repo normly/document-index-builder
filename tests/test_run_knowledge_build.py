@@ -27,6 +27,7 @@ if name == 'cosign':
     if os.environ.get('BAD_SIGNATURE'): sys.exit(1)
     print(json.dumps([{{'critical': {{'image': {{'docker-manifest-digest': '{DIGEST}'}}}}}}]))
 if name == 'docker':
+    if args[0] == 'info': print('/')
     if args[:2] == ['image', 'inspect']: print('sha256:local-id')
     leaked = [k for k in os.environ if 'SECRET_ACCESS_KEY' in k and k in ' '.join(args)]
     if leaked: sys.exit('credentials reach the container')
@@ -74,6 +75,7 @@ def machine(tmp_path):
         'origin = "https://example.org"\nretrieved = 2026-12-01\n'
         'rights = "official-work"\nrights_reference = "Invented fixture"\n'
     )
+    (tmp_path / "meminfo").write_text("MemTotal: 16000000 kB\nMemAvailable: 12000000 kB\n")
     env = {k: v for k, v in os.environ.items() if not k.startswith("NORMLY_")}
     env |= {
         "PATH": f"{tools}{os.pathsep}{env['PATH']}",
@@ -82,6 +84,8 @@ def machine(tmp_path):
         "NORMLY_RELEASES_REMOTE": str(tmp_path / "releases"),
         "NORMLY_BUILDER_VERSION": "0.1.1",
         "NORMLY_BUILD_HOME": str(tmp_path / "home"),
+        "NORMLY_BUILD_DISK_GB": "0",
+        "NORMLY_MEMINFO": str(tmp_path / "meminfo"),
     }
 
     def run(version="2026.12.1", **changes):
@@ -145,6 +149,20 @@ def test_no_build_without_a_verified_builder(tmp_path, machine, changes):
     assert result.returncode != 0
     assert not any(c[0] == "docker" and "run" in c for c in calls)
     assert _released(tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"NORMLY_BUILD_MEMORY_GB": "10"}, "of memory available"),
+        ({"NORMLY_BUILD_DISK_GB": "99999999"}, "GB free at"),
+    ],
+)
+def test_no_build_when_other_services_would_run_short(machine, changes, message):
+    result, calls = machine(**changes)
+    assert result.returncode == 1
+    assert message in result.stderr
+    assert not any(c[0] == "docker" and "run" in c for c in calls)
 
 
 def test_a_failed_build_uploads_nothing_and_removes_the_sources(tmp_path, machine):
