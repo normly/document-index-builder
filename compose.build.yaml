@@ -7,6 +7,9 @@ services:
       POSTGRES_DB: document_index_build
       POSTGRES_USER: document_index
       POSTGRES_PASSWORD: ${NORMLY_BUILD_POSTGRES_PASSWORD:-}
+    mem_limit: 2g
+    # If the host runs short of memory, the build has to go first.
+    oom_score_adj: 800
     volumes:
       - build-data:/var/lib/postgresql/data
     healthcheck:
@@ -20,6 +23,15 @@ services:
       context: .
       dockerfile: docker/python.Dockerfile
       target: builder
+    # No limit unless one is set; scripts/run-knowledge-build sets both.
+    mem_limit: ${NORMLY_BUILD_MEMORY:-0}
+    memswap_limit: ${NORMLY_BUILD_MEMORY:-0}
+    cpus: ${NORMLY_BUILD_CPUS:-0}
+    # Other containers win when the processors are busy (the default is 1024).
+    cpu_shares: 128
+    oom_score_adj: 900
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     environment:
       NORMLY_DATABASE_URL: postgresql+psycopg://document_index:${NORMLY_BUILD_POSTGRES_PASSWORD}@build-postgres:5432/document_index_build
     depends_on:

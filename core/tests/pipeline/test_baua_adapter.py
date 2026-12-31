@@ -420,3 +420,56 @@ def test_classify_rights_allows_full_processing():
     assert rule.may_export_free is True
     assert rule.jurisdiction == "DE"
     assert "TRGS/TRBS/TRBA" in rule.legal_basis_reference
+
+
+def _table(*cells, page=1):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        prov=[SimpleNamespace(page_no=page)],
+        data=SimpleNamespace(table_cells=[SimpleNamespace(text=cell) for cell in cells]),
+    )
+
+
+def _header(text, page=1, label="page_header"):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(text=text, label=label, prov=[SimpleNamespace(page_no=page)])
+
+
+@pytest.mark.parametrize(
+    ("item", "expected"),
+    [
+        (_header("TRGS 999 Seite 1 von 9"), True),
+        (_header("TRGS 998 Seite 1 von 9"), False),
+        (_header("Verweis auf TRGS 999"), False),
+        (_header("TRGS 999 Seite 1 von 9", label="text"), False),
+        (_header("TRGS 999 Seite 9 von 9", page=9), False),
+    ],
+)
+def test_a_running_page_header_confirms_the_designation(item, expected):
+    from types import SimpleNamespace
+
+    from normly_core.pipeline.adapters.baua import _named_in_page_header
+
+    assert _named_in_page_header(SimpleNamespace(texts=[item]), "TRGS 999") is expected
+
+
+@pytest.mark.parametrize(
+    ("table", "expected"),
+    [
+        (
+            _table("Technische Regeln f\u00fcr Test", "Erfun\xad dener Titel \xad Teil", "TRGS 999"),
+            "Erfundener Titel - Teil",
+        ),
+        (_table("Technische Regeln f\u00fcr Test", "Titel", "TRGS 998"), None),
+        (_table("Titel", "Noch etwas", "TRGS 999"), None),
+        (_table("Titel", "TRGS 999", page=2), None),
+    ],
+)
+def test_the_title_comes_from_the_cover_table_only_in_its_known_shape(table, expected):
+    from types import SimpleNamespace
+
+    from normly_core.pipeline.adapters.baua import _title_in_cover_table
+
+    assert _title_in_cover_table(SimpleNamespace(tables=[table]), "TRGS 999") == expected

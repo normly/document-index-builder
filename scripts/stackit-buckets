@@ -5,16 +5,17 @@
 
 By default every Object Storage key of a STACKIT project reaches all buckets of
 that project. A policy on each bucket shuts out everyone except the credentials
-group of the operator and the service account of the build server.
+group of the operator and the identity of the builder: a credentials group of
+its own, or a service account attached to a server that does nothing else.
 
   stackit-buckets apply SOURCES RELEASES --key REMOTE --admin URN --builder URN
   stackit-buckets check SOURCES RELEASES --role admin   --key REMOTE
   stackit-buckets check SOURCES RELEASES --role other   --key REMOTE --control BUCKET
-  stackit-buckets check SOURCES RELEASES --role builder --service-account MAIL
+  stackit-buckets check SOURCES RELEASES --role builder --key REMOTE
   stackit-buckets clean SOURCES RELEASES --key REMOTE
 
-REMOTE is a remote in the rclone configuration, MAIL the service account
-attached to this server. Run `check` in this order, before any real file is
+REMOTE is a remote in the rclone configuration. With a service account, use
+--service-account MAIL in place of --key on the server it is attached to. Run `check` in this order, before any real file is
 uploaded: `admin` places the test objects the other two try to reach.
 Needs Python 3.11, and rclone for --key, but no installed package.
 """
@@ -115,35 +116,39 @@ def key_of_service_account(mail: str) -> Key:
 
 
 def policy(bucket: str, admin: str, builder: str, *, writable: bool) -> dict:
-    """Everyone else is denied; the builder gets what a build needs."""
-    whole, objects = f"urn:sgws:s3:::{bucket}", f"urn:sgws:s3:::{bucket}/*"
-    statements = [
-        {
-            "Sid": "only-operator-and-builder",
-            "Effect": "Deny",
-            "NotPrincipal": {"AWS": [admin, builder]},
-            "Action": "s3:*",
-            "Resource": [whole, objects],
-        },
-        {
-            "Sid": "builder",
-            "Effect": "Allow",
-            "Principal": {"AWS": builder},
-            "Action": ["s3:ListBucket", "s3:GetObject", *(["s3:PutObject"] if writable else [])],
-            "Resource": [whole, objects],
-        },
-    ]
-    if writable:
-        statements.append(
+    """Everyone else is denied; the builder gets what a build needs, no more.
+
+    A credentials group may do everything in its project by default, a service
+    account nothing. The explicit Deny and the Allow give both the same rights.
+    `s3:PutOverwriteObject` is not in the list, so nothing can be replaced.
+    """
+    resources = [f"urn:sgws:s3:::{bucket}", f"urn:sgws:s3:::{bucket}/*"]
+    actions = ["s3:ListBucket", "s3:GetObject", *(["s3:PutObject"] if writable else [])]
+    return {
+        "Statement": [
             {
-                "Sid": "builder-never-replaces",
+                "Sid": "only-operator-and-builder",
+                "Effect": "Deny",
+                "NotPrincipal": {"AWS": [admin, builder]},
+                "Action": "s3:*",
+                "Resource": resources,
+            },
+            {
+                "Sid": "builder",
+                "Effect": "Allow",
+                "Principal": {"AWS": builder},
+                "Action": actions,
+                "Resource": resources,
+            },
+            {
+                "Sid": "builder-nothing-else",
                 "Effect": "Deny",
                 "Principal": {"AWS": builder},
-                "Action": ["s3:PutOverwriteObject", "s3:DeleteObject"],
-                "Resource": [objects],
-            }
-        )
-    return {"Statement": statements}
+                "NotAction": actions,
+                "Resource": resources,
+            },
+        ]
+    }
 
 
 def apply(key: Key, sources: str, releases: str, admin: str, builder: str) -> None:

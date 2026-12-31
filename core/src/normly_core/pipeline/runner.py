@@ -45,6 +45,11 @@ def _absorb(summary: RunSummary, delta: RunSummary) -> None:
     summary.embeddings_created += delta.embeddings_created
 
 
+def _report_review(record: RawRecord, reason: str) -> None:
+    """Name the source file a person has to look at, by its hash alone."""
+    print(f"record {record.content_hash} needs review: {reason}", file=sys.stderr)
+
+
 def run_adapter(adapter: SourceAdapter, session: Session) -> RunSummary:
     delivery_repo = PostgresDeliveryRepository(session)
     document_repo = PostgresDocumentRepository(session)
@@ -68,14 +73,14 @@ def run_adapter(adapter: SourceAdapter, session: Session) -> RunSummary:
         # alike: nothing is written, the record goes to review.
         rule = adapter.classify_rights(record)
         if rule is None or not rule.may_process:
+            reason = "cannot_classify_rights" if rule is None else "processing_not_permitted"
             identity_repo.enqueue_case(
                 delivery_id=delivery.id,
                 raw_designation=record.raw_designation,
                 raw_issuer=record.raw_issuer,
-                reason=(
-                    "cannot_classify_rights" if rule is None else "processing_not_permitted"
-                ),
+                reason=reason,
             )
+            _report_review(record, reason)
             delta.records_enqueued_for_review += 1
             return delta
 
@@ -89,6 +94,7 @@ def run_adapter(adapter: SourceAdapter, session: Session) -> RunSummary:
                 raw_issuer=record.raw_issuer,
                 reason=result.reason or "unknown",
             )
+            _report_review(record, result.reason or "unknown")
             delta.records_enqueued_for_review += 1
             return delta
 
